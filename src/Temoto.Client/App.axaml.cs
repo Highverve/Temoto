@@ -29,6 +29,7 @@ public sealed class App : Application
             var certificate = Identity.LoadOrCreate(Path.Combine(platform.DataFolder, "identity.pfx"), "Temoto phone");
             _link = new PcLink(certificate, _store.Current, platform.DeviceName, action => Dispatcher.UIThread.Post(action));
             var view = _view = new MainView(new MainViewModel(_store.Current, _link, platform.RecentStops), platform, _link.Send);
+            _link.Viewed += view.ShowView;
             switch (ApplicationLifetime)
             {
                 case IClassicDesktopStyleApplicationLifetime desktop:

@@ -13,7 +13,7 @@ namespace Temoto.Host;
 /// Listens for phones. Every connection is TLS with a certificate on both sides; one from an unknown phone can
 /// do nothing but ask to pair, which takes a yes on the PC and on the phone.
 /// </summary>
-public sealed class HostServer(X509Certificate2 certificate, HostSettings settings, IInputInjector injector, string pcName) : IDisposable
+public sealed class HostServer(X509Certificate2 certificate, HostSettings settings, IInputInjector injector, string pcName, Func<IScreenView> openView) : IDisposable
 {
     /// <summary>Asks the person at the PC about a phone (its name, the digits); cancelled if the phone leaves.</summary>
     public delegate Task<bool> PairingQuestion(string phoneName, string digits, CancellationToken cancel);
@@ -23,6 +23,8 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
     /// <summary>Phones ping every two seconds; one silent this long is gone.</summary>
     private static readonly TimeSpan SilenceTimeout = TimeSpan.FromSeconds(6);
     private const int MaxConnections = 16;
+    /// <summary>The most of the screen a phone can ask for, each way.</summary>
+    private const int LargestView = 4096;
 
     private readonly CancellationTokenSource _stop = new();
     private readonly SemaphoreSlim _pairing = new(1, 1);
@@ -137,7 +139,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await Message.ReadAsync(tls, handshake.Token) is not Message.Hello hello)
                 return;
             var paired = settings.IsPaired(phone);
-            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName), handshake.Token);
+            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, CanView: true), handshake.Token);
             if (hello.Version != Discovery.ProtocolVersion)
                 return;
             if (paired || await PairAsync(tls, phone, hello.DeviceName))
@@ -188,7 +190,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await confirm is not Message.PairConfirm)
                 return false;
             settings.Add(new PairedPhone(phone, name, DateTimeOffset.Now));
-            await SendAsync(tls, new Message.PairResult(true), cancel.Token);
+            await SendAsync(tls, new Message.PairResult(true, CanView: true), cancel.Token);
             return true;
         }
         finally
@@ -203,6 +205,21 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
         var id = Guid.NewGuid();
         var input = new PhoneInput(injector);
+        using var writing = new SemaphoreSlim(1, 1); // the pictures and the pongs take turns
+        async Task WriteAsync(Message message, CancellationToken cancel)
+        {
+            await writing.WaitAsync(cancel);
+            try
+            {
+                await SendAsync(tls, message, cancel);
+            }
+            finally
+            {
+                writing.Release();
+            }
+        }
+        var viewer = new Viewer(openView, () => settings.AllowView, WriteAsync);
+        var viewing = viewer.RunAsync(stop.Token);
         _connected[id] = (phone, name, stop);
         ConnectedChanged?.Invoke();
         try
@@ -215,10 +232,21 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
                 var message = await Message.ReadAsync(tls, silence.Token);
                 if (message is null)
                     return;
-                if (message is Message.Ping ping)
-                    await SendAsync(tls, new Message.Pong(ping.Stamp), silence.Token);
-                else
-                    input.Apply(message);
+                switch (message)
+                {
+                    case Message.Ping ping:
+                        await WriteAsync(new Message.Pong(ping.Stamp), silence.Token);
+                        break;
+                    case Message.Watch watch:
+                        viewer.Watch(new(Math.Min(watch.Width, (ushort)LargestView), Math.Min(watch.Height, (ushort)LargestView)));
+                        break;
+                    case Message.Seen:
+                        viewer.Seen();
+                        break;
+                    default:
+                        input.Apply(message);
+                        break;
+                }
             }
         }
         finally
@@ -226,6 +254,8 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             input.ReleaseAll();
             _connected.TryRemove(id, out _);
             ConnectedChanged?.Invoke();
+            await stop.CancelAsync();
+            await viewing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // it ends with the connection, one way or the other
         }
     }
 

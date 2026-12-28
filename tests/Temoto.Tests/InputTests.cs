@@ -226,7 +226,7 @@ public sealed class InputTests
     {
         foreach (var layer in Enum.GetValues<Layer>())
         {
-            var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, 0.5, KeyboardLayers.Rows(layer, true), true, true));
+            var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, 0.5, KeyboardLayers.Rows(layer, true), true, true, true));
             Assert.Equal(all.Count, all.Select(p => p.Id).Distinct().Count());
             Assert.All(all, p => Assert.True(new Rect(0, 30, width, height - 30).Contains(p.Bounds), p.Id));
             var cards = all.Where(p => p.Part == Part.Card).ToList();

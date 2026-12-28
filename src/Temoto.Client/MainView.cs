@@ -33,7 +33,7 @@ public sealed class MainView : UserControl
         Content = new Panel { Children = { _backdrop, _deck, _page } };
 
         _deck.SettingsRequested += model.ShowSettings;
-        _deck.SetStatus(model.StatusText, model.IsConnected);
+        _deck.SetStatus(model.StatusText, model.IsConnected, model.CanView);
         model.PropertyChanged += OnModelChanged;
         model.Settings.PropertyChanged += OnSettingChanged;
         platform.UprightAngleChanged += Orient;
@@ -42,7 +42,11 @@ public sealed class MainView : UserControl
         ApplyPalette();
         platform.KeepScreenOn(model.Settings.KeepScreenOn);
         RunBackdrop();
+        _deck.IsCovered = model.IsSettingsOpen;
     }
+
+    /// <summary>A picture of the PC's screen, from any thread.</summary>
+    public void ShowView(Message.View view) => _deck.ShowView(view);
 
     /// <summary>The app left the screen, or came back.</summary>
     public void SetAway(bool isAway)
@@ -104,12 +108,12 @@ public sealed class MainView : UserControl
         if (e.PropertyName == nameof(MainViewModel.IsSettingsOpen))
         {
             _deck.CancelTouches();
-            _page.IsVisible = _model.IsSettingsOpen;
+            _page.IsVisible = _deck.IsCovered = _model.IsSettingsOpen;
             RunBackdrop();
         }
         else if (e.PropertyName == nameof(MainViewModel.StatusText))
         {
-            _deck.SetStatus(_model.StatusText, _model.IsConnected);
+            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.CanView);
         }
     }
 

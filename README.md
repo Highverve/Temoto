@@ -5,6 +5,7 @@
 Use an Android phone as the keyboard and mouse of a Windows PC on the same Wi-Fi. *Temoto* (手元) is Japanese for "at hand".
 
 - A full keyboard with PC keys, a trackpad, mouse buttons and a scroll wheel
+- The PC's screen around the mouse, live on the trackpad
 - Drag them into the layout you like, with separate ones for portrait and landscape
 - Themes, accent colors and animated backgrounds, light or dark
 - Encrypted, and only for phones you've paired by comparing a six-digit code

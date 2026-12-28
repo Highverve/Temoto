@@ -8,6 +8,9 @@ public abstract record Message
 {
     /// <summary>Most a payload may hold; anything longer is refused before it's read.</summary>
     public const int MaxPayload = 1024;
+    /// <summary>But for a picture from the PC, which only the phone reads.</summary>
+    public const int MaxImage = 60_000;
+    private const int MaxView = MaxImage + 4;
 
     // Phone to PC
     public sealed record Hello(byte Version, string DeviceName) : Message;
@@ -23,11 +26,26 @@ public abstract record Message
     public sealed record Text(string Value) : Message;
     public sealed record Ping(long Stamp) : Message;
 
+    /// <summary>Asks for pictures of this much of the screen around the mouse, in its pixels, until told otherwise; 0 by 0 ends them.</summary>
+    public sealed record Watch(ushort Width, ushort Height) : Message
+    {
+        public bool IsNothing => Width == 0 || Height == 0;
+    }
+    /// <summary>A picture arrived: there's room for another.</summary>
+    public sealed record Seen : Message;
+
     // PC to phone
-    public sealed record Welcome(byte Version, bool Paired, string PcName) : Message;
+    /// <param name="CanView">It knows <see cref="Watch"/>; earlier versions hang up on it. Said once paired, here or in the <see cref="PairResult"/>.</param>
+    public sealed record Welcome(byte Version, bool Paired, string PcName, bool CanView = false) : Message;
     public sealed record PairNonce(byte[] Nonce) : Message;
-    public sealed record PairResult(bool Accepted) : Message;
+    public sealed record PairResult(bool Accepted, bool CanView = false) : Message;
     public sealed record Pong(long Stamp) : Message;
+    /// <summary>A JPEG of this much of the screen, the mouse in its middle. Without an image Windows isn't showing it, and 0 by 0 is <see cref="TurnedOff"/>.</summary>
+    public sealed record View(ushort Width, ushort Height, byte[] Image) : Message
+    {
+        /// <summary>The PC's owner doesn't want it shown.</summary>
+        public static readonly View TurnedOff = new(0, 0, []);
+    }
 
     public byte[] Encode()
     {
@@ -43,13 +61,16 @@ public abstract record Message
             Key m => (8, [(byte)m.Which, Flag(m.Down)]),
             Text m => (9, Encoding.UTF8.GetBytes(m.Value)),
             Ping m => (10, BitConverter.GetBytes(m.Stamp)),
-            Welcome m => (32, [Flag(m.Paired), .. Named(m.Version, m.PcName)]),
+            Watch m => (11, Pair((short)m.Width, (short)m.Height)),
+            Seen => (12, []),
+            Welcome m => (32, [Yes(m.Paired, m.CanView), .. Named(m.Version, m.PcName)]),
             PairNonce m => (33, m.Nonce),
-            PairResult m => (34, [Flag(m.Accepted)]),
+            PairResult m => (34, [Yes(m.Accepted, m.CanView)]),
             Pong m => (35, BitConverter.GetBytes(m.Stamp)),
+            View m => (36, [.. Pair((short)m.Width, (short)m.Height), .. m.Image]),
             _ => throw new InvalidOperationException($"No encoding for {GetType().Name}."),
         };
-        if (payload.Length > MaxPayload)
+        if (payload.Length > (this is View ? MaxView : MaxPayload))
             throw new InvalidDataException("The message is too long.");
         var frame = new byte[3 + payload.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(payload.Length + 1));
@@ -76,28 +97,34 @@ public abstract record Message
             8 when p.Length == 2 && Enum.IsDefined((PcKey)p[0]) => new Key((PcKey)p[0], p[1] != 0),
             9 => new Text(Encoding.UTF8.GetString(p)),
             10 when p.Length == 8 => new Ping(BinaryPrimitives.ReadInt64LittleEndian(p)),
-            32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..])),
+            11 when p.Length == 4 => new Watch((ushort)Short(p), (ushort)Short(p[2..])),
+            12 => new Seen(),
+            32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..]), (p[0] & 2) != 0),
             33 when p.Length == PairingCode.NonceLength => new PairNonce(p.ToArray()),
-            34 when p.Length == 1 => new PairResult(p[0] != 0),
+            34 when p.Length == 1 => new PairResult(p[0] != 0, (p[0] & 2) != 0),
             35 when p.Length == 8 => new Pong(BinaryPrimitives.ReadInt64LittleEndian(p)),
+            36 when p.Length >= 4 => new View((ushort)Short(p), (ushort)Short(p[2..]), p[4..].ToArray()),
             _ => throw new InvalidDataException($"Unknown or malformed message {body[0]}."),
         };
     }
 
     /// <summary>The next message; null once the other side has closed.</summary>
-    public static async Task<Message?> ReadAsync(Stream stream, CancellationToken cancel)
+    /// <param name="withViews">Allows for the length of a <see cref="View"/>.</param>
+    public static async Task<Message?> ReadAsync(Stream stream, CancellationToken cancel, bool withViews = false)
     {
         var head = new byte[2];
         if (await stream.ReadAtLeastAsync(head, 2, throwOnEndOfStream: false, cancel) < 2)
             return null;
         int length = BinaryPrimitives.ReadUInt16LittleEndian(head);
-        if (length is 0 or > MaxPayload + 1)
+        if (length == 0 || length > (withViews ? MaxView : MaxPayload) + 1)
             throw new InvalidDataException("A message of an impossible length.");
         var body = new byte[length];
         await stream.ReadExactlyAsync(body, cancel);
         return Decode(body);
     }
 
+    // Earlier versions take anything but 0 for a yes.
+    private static byte Yes(bool value, bool canView) => (byte)(value ? canView ? 3 : 1 : 0);
     private static byte Flag(bool value) => value ? (byte)1 : (byte)0;
     private static short Short(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt16LittleEndian(p);
 

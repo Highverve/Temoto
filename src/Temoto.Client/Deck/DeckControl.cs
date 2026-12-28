@@ -16,7 +16,7 @@ namespace Temoto.Client.Deck;
 /// The keyboard, the mouse and the strip under them: one control that draws and hit-tests every piece itself,
 /// so each can glide and turn on its own to where a rotation or a swap puts it.
 /// </summary>
-public sealed class DeckControl : Control
+public sealed partial class DeckControl : Control
 {
     private const double MoveMs = 380, PaletteMs = 250;
     private const long HoldMs = 320, RepeatAfterMs = 400, RepeatEveryMs = 45, ArmedMs = 2500;
@@ -81,7 +81,7 @@ public sealed class DeckControl : Control
     private long _clearAt = -10_000;
     private bool _isBlinkDue;
     private bool _isTicking;
-    private (string Text, bool IsConnected) _status = ("", false);
+    private (string Text, bool IsConnected, bool CanView) _status = ("", false, false);
 
     public DeckControl(ClientSettings settings, IPlatform platform, Action<Message> send, Palette palette)
     {
@@ -98,8 +98,10 @@ public sealed class DeckControl : Control
         {
             if (e.PropertyName is nameof(ClientSettings.PortraitArrangement) or nameof(ClientSettings.LandscapeArrangement)
                 or nameof(ClientSettings.PortraitKeyboardShare) or nameof(ClientSettings.LandscapeKeyboardShare)
-                or nameof(ClientSettings.NumberRow) or nameof(ClientSettings.DragHandles) or nameof(ClientSettings.ShowTyped))
+                or nameof(ClientSettings.NumberRow) or nameof(ClientSettings.DragHandles) or nameof(ClientSettings.ShowTyped) or nameof(ClientSettings.ShowView))
                 Rearrange(animate: true);
+            else if (e.PropertyName == nameof(ClientSettings.ViewZoom))
+                Watch();
         };
         platform.SafeInsetsChanged += () => Rearrange(animate: false);
     }
@@ -127,11 +129,12 @@ public sealed class DeckControl : Control
         Wake();
     }
 
-    public void SetStatus(string text, bool isConnected)
+    public void SetStatus(string text, bool isConnected, bool canView = false)
     {
         if (_status.IsConnected && !isConnected)
             CancelTouches();
-        _status = (text, isConnected);
+        _status = (text, isConnected, canView);
+        Watch();
         InvalidateVisual();
     }
 
@@ -180,6 +183,7 @@ public sealed class DeckControl : Control
             return element;
         });
         _moveAt = animate ? Now : _moveAt;
+        Watch();
         Wake();
         InvalidateVisual();
     }
@@ -200,7 +204,7 @@ public sealed class DeckControl : Control
 
     private List<Placement> Layout(string? arrangement) => DeckLayout.Compute(Canvas, Turn.Insets(_platform.SafeInsets, _angle), new DeckOptions(
         arrangement, (IsPortrait ? _settings.PortraitKeyboardShare : _settings.LandscapeKeyboardShare) / 100,
-        KeyboardLayers.Rows(_layer, _settings.NumberRow), _settings.DragHandles, _settings.ShowTyped));
+        KeyboardLayers.Rows(_layer, _settings.NumberRow), _settings.DragHandles, _settings.ShowTyped, _settings.ShowView));
 
     internal TypedLine Typed => _typed;
     internal int Arriving => _typedBar.Arriving(Now);
@@ -334,7 +338,7 @@ public sealed class DeckControl : Control
                 Commit(earlier);
         }
         var touch = _touches[e.Pointer.Id] = new Touch(element, at, now);
-        if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status) && _settings.Haptics)
+        if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status or Part.ZoomBar) && _settings.Haptics)
             _platform.Haptic();
         switch (element.Place.Part)
         {
@@ -351,6 +355,9 @@ public sealed class DeckControl : Control
             case Part.LeftButton or Part.MiddleButton or Part.RightButton:
                 _modifiers.Begin();
                 _send(new Message.Button(ButtonOf(element), true));
+                break;
+            case Part.ZoomBar:
+                PressZoom(touch);
                 break;
         }
         Wake();
@@ -375,6 +382,9 @@ public sealed class DeckControl : Control
                 break;
             case Part.Handle:
                 DragGroup(touch);
+                break;
+            case Part.ZoomBar:
+                SlideZoom(touch);
                 break;
             case Part.Key when touch.IsChoosing:
                 Choose(touch);
@@ -436,6 +446,10 @@ public sealed class DeckControl : Control
             case Part.ClearButton:
                 if (isOver)
                     TapClear(now);
+                break;
+            case Part.ViewButton:
+                if (isOver)
+                    _settings.ShowView = !_settings.ShowView;
                 break;
             case Part.SwapButton:
                 if (isOver)
@@ -750,6 +764,16 @@ public sealed class DeckControl : Control
                 break;
             case Part.Pad:
                 Fill(context, See(_palette.Pad, 0.8), r, 14);
+                if (_settings.ShowView)
+                    DrawView(context, r);
+                break;
+            case Part.ZoomBar:
+                DrawZoom(context, r, isHeld);
+                break;
+            case Part.ViewButton:
+                if (isHeld)
+                    Fill(context, _palette.SpecialKey, r, 10);
+                DrawIcon(context, Icon.Eye, r.Center, 24, _settings.ShowView ? _palette.Accent : _palette.Muted);
                 break;
             case Part.LeftButton or Part.MiddleButton or Part.RightButton:
                 Fill(context, isHeld ? _palette.Accent : See(_palette.Key, 0.35), r, 10);

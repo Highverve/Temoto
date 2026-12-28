@@ -45,6 +45,12 @@ public sealed partial class MainViewModel : ObservableObject
         set => _settings.AllowNewPhones = value;
     }
 
+    public bool AllowView
+    {
+        get => _settings.AllowView;
+        set => _settings.AllowView = value;
+    }
+
     public bool StartWithWindows
     {
         get

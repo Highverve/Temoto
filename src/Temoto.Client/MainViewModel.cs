@@ -163,13 +163,16 @@ public sealed partial class MainViewModel : ObservableObject
     public bool CanConfirmCode => Status.State == LinkState.ConfirmCode;
     public string PairingText => CanConfirmCode ? $"Does {Status.PcName} show this same code?" : $"Now choose Codes match on {Status.PcName}.";
 
+    /// <summary>The connected PC's version can show its screen.</summary>
+    public bool CanView => Status.CanView;
+
     public string StatusText => Status.State switch
     {
         LinkState.Connected => Status.PcName,
         LinkState.Connecting => Status.PcName == "" ? "Connecting…" : $"Connecting to {Status.PcName}…",
         LinkState.Retrying => $"Looking for {Status.PcName}…",
         LinkState.ConfirmCode or LinkState.WaitingForPc => $"Pairing with {Status.PcName}",
-        _ => "Not connected. Tap to choose a PC",
+        _ => "Tap to choose a PC",
     };
 
     partial void OnIsSettingsOpenChanged(bool value)

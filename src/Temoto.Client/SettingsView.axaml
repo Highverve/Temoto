@@ -248,11 +248,15 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.InvertTwoFingerScroll}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Show the PC's screen on the pad" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.ShowView}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
               <TextBlock Text="Tap to click" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.TapToClick}" />
             </Grid>
             <Grid Classes="row" ColumnDefinitions="*,Auto">
-              <TextBlock Text="Tap, then drag, to drag" />
+              <TextBlock Text="Tap, then hold and move to drag" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.TapAndDrag}" />
             </Grid>
           </StackPanel>

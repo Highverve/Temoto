@@ -62,6 +62,11 @@ public sealed partial class ClientSettings : ObservableObject
     [ObservableProperty] public partial bool TapToClick { get; set; } = true;
     [ObservableProperty] public partial bool TapAndDrag { get; set; } = true;
 
+    /// <summary>The PC's screen around the mouse, shown on the pad.</summary>
+    [ObservableProperty] public partial bool ShowView { get; set; }
+    /// <summary>How big one of the PC's pixels is on the pad, in DIP.</summary>
+    [ObservableProperty] public partial double ViewZoom { get; set; } = 1;
+
     [ObservableProperty] public partial ThemeMode ThemeMode { get; set; }
     [ObservableProperty] public partial string Theme { get; set; } = "Graphite";
     /// <summary>What moves behind the deck, in the theme's colors; null only in a file from before it was its own setting.</summary>

@@ -10,6 +10,7 @@ using Temoto.Client;
 using Temoto.Client.Deck;
 using Temoto.Client.Net;
 using Temoto.Client.Settings;
+using ScreenView = Temoto.Host.ScreenView;
 using Temoto.Protocol;
 using MouseButton = Avalonia.Input.MouseButton;
 
@@ -339,6 +340,44 @@ public sealed class DeckTests
         }
         s.Window.MouseUp(to, MouseButton.Left);
         Assert.Equal("Pad|Buttons|Wheel,Keyboard", s.Settings.PortraitArrangement);
+    });
+
+    [Fact]
+    public Task The_pcs_screen_shows_on_the_pad_and_zooms() => Run(async s =>
+    {
+        Message.Watch? Asked() => s.Sent.OfType<Message.Watch>().LastOrDefault();
+        await s.Tap("view");
+        await s.Frames(450);
+        await s.Shot("view-disconnected");
+        Assert.True(s.Settings.ShowView);
+        Assert.Null(Asked()); // nobody to ask
+        s.Deck.SetStatus("DESK", true);
+        Assert.Null(Asked()); // an earlier version, which would hang up
+        s.Deck.SetStatus("DESK", true, canView: true);
+        var at1 = Asked()!;
+        Assert.InRange(at1.Width, 250, 411);
+
+        using (var screen = new ScreenView())
+            s.Deck.ShowView(screen.Next(at1.Width, at1.Height)!);
+        await s.Frames(50);
+        await s.Shot("view");
+
+        var zoom = s.Find("zoom");
+        s.Window.MouseDown(zoom, MouseButton.Left);
+        s.Window.MouseMove(zoom + new Point(400, 0));
+        s.Window.MouseUp(zoom + new Point(400, 0), MouseButton.Left);
+        Assert.Equal(4, s.Settings.ViewZoom, 3);
+        Assert.Equal(at1.Width / 4.0, Asked()!.Width, 1.0);
+        s.Window.MouseDown(zoom - new Point(130, 0), MouseButton.Left); // minus
+        s.Window.MouseUp(zoom - new Point(130, 0), MouseButton.Left);
+        Assert.Equal(4 / Math.Pow(16, 0.125), s.Settings.ViewZoom, 3);
+
+        s.Model.ShowSettings(false);
+        Assert.True(Asked()!.IsNothing);
+        s.Model.GoBack();
+        Assert.False(Asked()!.IsNothing);
+        await s.Tap("view");
+        Assert.True(Asked()!.IsNothing);
     });
 
     [Fact]

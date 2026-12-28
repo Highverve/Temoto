@@ -17,6 +17,15 @@ internal sealed class FakeInjector : IInputInjector
     private void Add(string line) { lock (_log) _log.Add(line); }
 }
 
+internal sealed class FakeScreen : IScreenView
+{
+    public static int Open;
+    private int _count;
+    public FakeScreen() => Interlocked.Increment(ref Open);
+    public Message.View Next(int width, int height) => new((ushort)width, (ushort)height, [(byte)++_count]);
+    public void Dispose() => Interlocked.Decrement(ref Open);
+}
+
 internal sealed class FakePlatform : IPlatform
 {
     public string DeviceName => "Test phone";

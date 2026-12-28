@@ -2,7 +2,7 @@ using Avalonia.Media;
 
 namespace Temoto.Client.Deck;
 
-public enum Icon { None, Left, Up, Down, Right, Shift, ShiftFilled, Backspace, Enter, Settings, Swap, Mouse, MouseLeft, MouseMiddle, MouseRight, Trash, Check, Chevron, Computer, Palette, Layout, Keyboard, Info }
+public enum Icon { None, Left, Up, Down, Right, Shift, ShiftFilled, Backspace, Enter, Settings, Swap, Eye, Minus, Plus, Mouse, MouseLeft, MouseMiddle, MouseRight, Trash, Check, Chevron, Computer, Palette, Layout, Keyboard, Info }
 
 /// <summary>Icons on a 24 by 24 grid (Google's Material Icons, Apache 2.0; shift and the mouse are drawn here).</summary>
 public static class Icons
@@ -23,6 +23,9 @@ public static class Icons
         [Icon.MouseLeft] = Geometry.Parse("M11.4 4.5C9.2 4.8 7.5 6.7 7.5 9V11.2H11.4Z"),
         [Icon.MouseMiddle] = Geometry.Parse("M10.4 7.1C10.4 6.2 11.1 5.5 12 5.5C12.9 5.5 13.6 6.2 13.6 7.1V10C13.6 10.9 12.9 11.6 12 11.6C11.1 11.6 10.4 10.9 10.4 10Z"),
         [Icon.MouseRight] = Geometry.Parse("M12.6 4.5C14.8 4.8 16.5 6.7 16.5 9V11.2H12.6Z"),
+        [Icon.Eye] = Geometry.Parse("F0 M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5z M12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z M12 9c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"),
+        [Icon.Minus] = Geometry.Parse("M5 11H19V13H5Z"),
+        [Icon.Plus] = Geometry.Parse("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"),
         [Icon.Trash] = Geometry.Parse("M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12z M19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"),
         [Icon.Check] = Geometry.Parse("M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"),
         [Icon.Chevron] = Geometry.Parse("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"),

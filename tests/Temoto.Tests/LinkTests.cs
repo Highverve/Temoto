@@ -21,7 +21,7 @@ public sealed class LinkTests : IDisposable
     public LinkTests()
     {
         _hostSettings = new HostSettings(_folder.Path);
-        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC");
+        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen());
         _server.Start(0, null);
         _link = new PcLink(Identity.Load(Identity.CreatePfx("phone")), _settings, "Phone", action => { lock (this) action(); });
     }
@@ -74,6 +74,39 @@ public sealed class LinkTests : IDisposable
         _link.Pause();
         await Until(() => _injector.Log.Length == 6, "the release");
         Assert.Equal(["Left up", "Ctrl up"], _injector.Log[4..]);
+    }
+
+    [Fact]
+    public async Task Shows_the_screen_only_while_asked_and_allowed()
+    {
+        var views = new List<Message.View>();
+        _link.Viewed += view => { lock (views) views.Add(view); };
+        int Count() { lock (views) return views.Count; }
+        await PairAsync();
+        Assert.True(_link.Status.CanView);
+        await Task.Delay(100);
+        Assert.Equal((0, 0), (Count(), FakeScreen.Open));
+
+        _link.Send(new Message.Watch(300, 60000));
+        await Until(() => Count() >= 6, "pictures, more than go ahead without an answer");
+        Assert.Equal((300, 4096), (views[0].Width, views[0].Height));
+        _link.Send(new Message.Text("x")); // and input goes on meanwhile
+        await Until(() => _injector.Log.Length == 1, "the input");
+
+        _hostSettings.AllowView = false;
+        await Until(() => { lock (views) return views[^1].Width == 0; }, "being told it's off");
+        var told = Count();
+        await Task.Delay(150);
+        Assert.Equal(told, Count()); // once
+        _hostSettings.AllowView = true;
+        await Until(() => Count() > told + 2, "pictures again");
+
+        _link.Send(new Message.Watch(0, 0));
+        await Until(() => FakeScreen.Open == 0, "the screen let go of");
+        _link.Send(new Message.Watch(300, 200));
+        await Until(() => FakeScreen.Open == 1, "the screen again");
+        _link.Pause();
+        await Until(() => FakeScreen.Open == 0, "the screen let go of with the connection");
     }
 
     [Fact]
@@ -163,7 +196,7 @@ public sealed class LinkTests : IDisposable
         await PairAsync();
         _link.Pause();
         using var folder = new TempFolder();
-        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC");
+        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC", () => new FakeScreen());
         impostor.Start(0, null);
         _link.Connect(_settings.KnownPcs[0] with { Port = impostor.Port });
         await UntilState(LinkState.Retrying);

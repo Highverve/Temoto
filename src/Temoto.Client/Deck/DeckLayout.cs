@@ -2,19 +2,19 @@ using Avalonia;
 
 namespace Temoto.Client.Deck;
 
-public enum Part { Card, Handle, Typed, ClearButton, Key, Pad, LeftButton, MiddleButton, RightButton, ScrollBar, SettingsButton, Status, SwapButton }
+public enum Part { Card, Handle, Typed, ClearButton, Key, Pad, LeftButton, MiddleButton, RightButton, ScrollBar, SettingsButton, Status, SwapButton, ViewButton, ZoomBar }
 
 /// <summary>Where one thing goes, upright, before the deck is turned. <paramref name="Id"/> is the same thing in every layout, so it can glide between them.</summary>
 public readonly record struct Placement(string Id, Part Part, Rect Bounds, DeckGroup? Group = null, KeyDef? Key = null);
 
 /// <summary>What to lay out, apart from the space there is.</summary>
-public sealed record DeckOptions(string? Arrangement, double KeyboardShare, IReadOnlyList<IReadOnlyList<KeyDef>> Rows, bool Handles, bool Typed);
+public sealed record DeckOptions(string? Arrangement, double KeyboardShare, IReadOnlyList<IReadOnlyList<KeyDef>> Rows, bool Handles, bool Typed, bool View = false);
 
 /// <summary>Works out where everything goes: each group a card, in the arrangement's lines.</summary>
 public static class DeckLayout
 {
     private const double Edge = 4, CardGap = 6, CardPadding = 4, KeyGap = 5, MouseGap = 6;
-    private const double StripHeight = 44, CornerWidth = 64;
+    private const double StripHeight = 44, CornerWidth = 64, ViewWidth = 48, ZoomHeight = 36;
     private const double HandleHeight = 18, TypedHeight = 42, ClearWidth = 42;
     /// <summary>From the typed bar's middle to the keyboard's, where the caret is.</summary>
     public const double CaretOffset = (ClearWidth + KeyGap) / 2;
@@ -29,7 +29,8 @@ public static class DeckLayout
 
         var strip = new Rect(all.X, all.Bottom - StripHeight, all.Width, StripHeight);
         places.Add(new("settings", Part.SettingsButton, strip.WithWidth(CornerWidth)));
-        places.Add(new("status", Part.Status, strip.Deflate(new Thickness(CornerWidth + 8, 0))));
+        places.Add(new("status", Part.Status, strip.Deflate(new Thickness(CornerWidth + 4, 0, CornerWidth + ViewWidth + 4, 0))));
+        places.Add(new("view", Part.ViewButton, new Rect(strip.Right - CornerWidth - ViewWidth, strip.Y, ViewWidth, strip.Height)));
         places.Add(new("swap", Part.SwapButton, new Rect(strip.Right - CornerWidth, strip.Y, CornerWidth, strip.Height)));
 
         var area = all.WithHeight(all.Height - StripHeight - Edge);
@@ -112,6 +113,11 @@ public static class DeckLayout
                 PlaceKeys(places, inside, options.Rows);
                 break;
             case DeckGroup.Pad:
+                if (options.View)
+                {
+                    places.Add(new("zoom", Part.ZoomBar, inside.WithHeight(ZoomHeight), group));
+                    inside = new Rect(inside.X, inside.Y + ZoomHeight + MouseGap, inside.Width, inside.Height - ZoomHeight - MouseGap);
+                }
                 places.Add(new("pad", Part.Pad, inside, group));
                 break;
             case DeckGroup.Wheel:

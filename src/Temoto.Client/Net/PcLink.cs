@@ -10,8 +10,8 @@ namespace Temoto.Client.Net;
 
 public enum LinkState { Idle, Connecting, ConfirmCode, WaitingForPc, Connected, Retrying }
 
-/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure.</summary>
-public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null);
+/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure, <paramref name="CanView"/> if the connected PC can show its screen.</summary>
+public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null, bool CanView = false);
 
 /// <summary>
 /// The connection to a PC: keeps one up to the chosen PC, finding it again if its address changed.
@@ -36,6 +36,9 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
 
     /// <summary>Raised on the UI thread.</summary>
     public event Action? StatusChanged;
+
+    /// <summary>A picture of the PC's screen came; raised off the UI thread, and the next comes once this returns.</summary>
+    public event Action<Message.View>? Viewed;
 
     /// <summary>Queues input for the PC; dropped while there's no connection.</summary>
     public void Send(Message message) => _outgoing?.Writer.TryWrite(message);
@@ -178,15 +181,17 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         var known = settings.KnownPcs.Any(p => p.Fingerprint == pc);
         if (welcome.Paired && !known)
             throw new LinkException($"{welcome.PcName} still has this phone from an earlier pairing. Remove it in Temoto on the PC, then try again.");
+        var canView = welcome.CanView;
         if (!welcome.Paired)
-            await PairAsync(tls, pc, welcome.PcName, cancel);
+            canView = await PairAsync(tls, pc, welcome.PcName, cancel);
         Remember(new KnownPc(pc, welcome.PcName, host, port), cancel);
 
-        await ControlAsync(tls, welcome.PcName, cancel);
+        await ControlAsync(tls, welcome.PcName, canView, cancel);
         return true;
     }
 
-    private async Task PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
+    /// <summary>Pairs, or throws; true if the PC can show its screen.</summary>
+    private async Task<bool> PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(PairingTimeout);
@@ -207,8 +212,9 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
                 throw new LinkException($"{pcName} didn't pair.");
             Report(new(LinkState.WaitingForPc, pcName, digits), cancel);
             await tls.WriteAsync(new Message.PairConfirm().Encode(), timeout.Token);
-            if (await result is not Message.PairResult { Accepted: true })
+            if (await result is not Message.PairResult { Accepted: true } paired)
                 throw new LinkException($"{pcName} didn't pair.");
+            return paired.CanView;
         }
         catch (Exception e) when (!cancel.IsCancellationRequested && (e is OperationCanceledException || IsNetwork(e)))
         {
@@ -216,15 +222,15 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         }
     }
 
-    private async Task ControlAsync(SslStream tls, string pcName, CancellationToken cancel)
+    private async Task ControlAsync(SslStream tls, string pcName, bool canView, CancellationToken cancel)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var outgoing = Channel.CreateUnbounded<Message>(new() { SingleReader = true });
         _outgoing = outgoing;
-        Report(new(LinkState.Connected, pcName), cancel);
+        Report(new(LinkState.Connected, pcName, CanView: canView), cancel);
         try
         {
-            var ends = await Task.WhenAny(WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, stop.Token), PingAsync(outgoing.Writer, stop.Token));
+            var ends = await Task.WhenAny(WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, outgoing.Writer, stop.Token), PingAsync(outgoing.Writer, stop.Token));
             await stop.CancelAsync();
             await ends;
         }
@@ -250,13 +256,14 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         }
     }
 
-    /// <summary>Adds a message, joining it to the last if both are movement, so a slow moment doesn't leave a trail to catch up on.</summary>
+    /// <summary>Adds a message, joining it to the last if both are movement or what to watch, so a slow moment doesn't leave a trail to catch up on.</summary>
     internal static void Merge(List<Message> batch, Message message)
     {
         Message? joined = (batch.LastOrDefault(), message) switch
         {
             (Message.Move a, Message.Move b) when Fits(a.Dx + b.Dx) && Fits(a.Dy + b.Dy) => new Message.Move((short)(a.Dx + b.Dx), (short)(a.Dy + b.Dy)),
             (Message.Wheel a, Message.Wheel b) when Fits(a.Dx + b.Dx) && Fits(a.Dy + b.Dy) => new Message.Wheel((short)(a.Dx + b.Dx), (short)(a.Dy + b.Dy)),
+            (Message.Watch, Message.Watch) => message,
             _ => null,
         };
         if (joined is null)
@@ -267,14 +274,19 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         static bool Fits(int value) => value is >= short.MinValue and <= short.MaxValue;
     }
 
-    private static async Task ReadAsync(SslStream tls, CancellationToken cancel)
+    private async Task ReadAsync(SslStream tls, ChannelWriter<Message> outgoing, CancellationToken cancel)
     {
         while (true)
         {
             using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             silence.CancelAfter(SilenceTimeout);
-            if (await Message.ReadAsync(tls, silence.Token) is null)
+            var message = await Message.ReadAsync(tls, silence.Token, withViews: true);
+            if (message is null)
                 return;
+            if (message is not Message.View view)
+                continue;
+            Viewed?.Invoke(view);
+            outgoing.TryWrite(new Message.Seen());
         }
     }
 

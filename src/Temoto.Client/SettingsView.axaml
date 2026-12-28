@@ -277,11 +277,6 @@
             <TextBlock Text="Orientation" />
             <ListBox ItemsSource="{Binding Orientations}" SelectedItem="{Binding Settings.Orientation}" />
             <Grid Classes="row" ColumnDefinitions="*,Auto">
-              <TextBlock Text="Show drag handles" />
-              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.DragHandles}" />
-            </Grid>
-            <TextBlock Classes="note" Text="Drag a handle to move a container, or hold it to add and remove them." />
-            <Grid Classes="row" ColumnDefinitions="*,Auto">
               <TextBlock Text="Keep the screen on" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.KeepScreenOn}" />
             </Grid>
@@ -352,8 +347,9 @@
               </StackPanel>
             </Border>
             <TextBlock Classes="section" Text="Recent stops" />
+            <Button Content="Copy all of this" Command="{Binding CopyStopsCommand}" />
             <TextBlock Classes="note" Text="{Binding RecentStops}" />
-            <TextBlock Classes="note" Text="When and why Android last ended the app. All of this stays on this phone." />
+            <TextBlock Classes="note" Text="When and why Android last ended the app, and where in it a native crash was. All of this stays on this phone unless you copy it somewhere." />
           </StackPanel>
           </StackPanel>
         </StackPanel>

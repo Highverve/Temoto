@@ -34,9 +34,10 @@ public sealed partial class DeckControl
         Rearrange(animate: true);
     }
 
-    private void HoldHandle(Touch touch, long now)
+    /// <summary>The quick way in: a tap on it moves things as well.</summary>
+    private void HoldSwap(Touch touch, long now)
     {
-        if (IsEditing || _drag is not null || now - touch.Began < HoldToEditMs)
+        if (now - touch.Began < HoldToEditMs)
             return;
         if (_settings.Haptics)
             _platform.Haptic();

@@ -116,7 +116,7 @@ public sealed partial class DeckControl : Control
         _thumbAt = _shownAt = ZoomAt;
         settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(ClientSettings.Portrait) or nameof(ClientSettings.Landscape) or nameof(ClientSettings.DragHandles) or nameof(ClientSettings.ShowView))
+            if (e.PropertyName is nameof(ClientSettings.Portrait) or nameof(ClientSettings.Landscape) or nameof(ClientSettings.ShowView))
                 Rearrange(animate: true);
             else if (e.PropertyName is nameof(ClientSettings.ViewZoom) or nameof(ClientSettings.SmoothView) or nameof(ClientSettings.ViewSmoothness))
             {
@@ -243,7 +243,7 @@ public sealed partial class DeckControl : Control
     private LayoutSide Side => IsPortrait ? _settings.Portrait : _settings.Landscape;
 
     private List<Placement> Layout(string? arrangement) => DeckLayout.Compute(Canvas, Turn.Insets(_platform.SafeInsets, _angle), new DeckOptions(
-        arrangement, Side.KeyboardShare / 100, KeyboardLayers.Rows(_layer, Side.NumberRow), _settings.DragHandles || IsEditing, Side.ShowTyped, _settings.ShowView, Side.Shows, IsEditing, IsSplit,
+        arrangement, Side.KeyboardShare / 100, KeyboardLayers.Rows(_layer, Side.NumberRow), Side.ShowTyped, _settings.ShowView, Side.Shows, IsEditing, IsSplit,
         Side.RadialKeyboard ? KeyboardLayers.Radial(_layer, Side.NumberRow) : null, ShowsClips));
 
     private bool IsSplit => Side.SplitKeyboard && !IsPortrait;
@@ -782,8 +782,8 @@ public sealed partial class DeckControl : Control
             HoldApps(touch, now);
         if (!touch.IsDone && touch.On.Place.Part == Part.Clips)
             HoldClips(touch, now);
-        if (!touch.IsDone && touch.On.Place.Part == Part.Handle)
-            HoldHandle(touch, now);
+        if (!touch.IsDone && touch.On.Place.Part == Part.SwapButton)
+            HoldSwap(touch, now);
         if (touch.IsDone || touch.Key is not { } key)
             return;
         if (touch.IsWaiting)

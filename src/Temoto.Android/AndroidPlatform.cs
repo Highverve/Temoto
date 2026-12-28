@@ -58,12 +58,32 @@ internal sealed class AndroidPlatform : IPlatform
         if (!OperatingSystem.IsAndroidVersionAtLeast(30) || _activity?.GetSystemService(Android.Content.Context.ActivityService) is not ActivityManager manager)
             return [];
         var stops = new List<string>();
+        var traced = 0;
         foreach (var stop in manager.GetHistoricalProcessExitReasons(null, 0, 6))
         {
             var detail = string.IsNullOrEmpty(stop.Description) ? "" : $" ({stop.Description})";
-            stops.Add($"{DateTimeOffset.FromUnixTimeMilliseconds(stop.Timestamp).LocalDateTime:g}: {Reason((int)stop.Reason)}{detail}");
+            stops.Add($"{DateTimeOffset.FromUnixTimeMilliseconds(stop.Timestamp).LocalDateTime:g}: {Reason((int)stop.Reason)}{detail}{((int)stop.Reason == 5 && traced++ < 2 ? "\n" + Trace(stop) : "")}");
         }
         return stops;
+    }
+
+    /// <summary>Where a crash in native code happened. Android keeps that for a while.</summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("android30.0")]
+    private static string Trace(ApplicationExitInfo stop)
+    {
+        try
+        {
+            using var trace = stop.TraceInputStream;
+            if (trace is null)
+                return "Android kept no details of this one.";
+            using var data = new MemoryStream();
+            trace.CopyTo(data);
+            return Tombstone.Describe(data.ToArray()) ?? "Its details can't be read.";
+        }
+        catch (Exception e) when (e is System.IO.IOException or Java.IO.IOException)
+        {
+            return "Its details can't be read.";
+        }
     }
 
     // ApplicationExitInfo.REASON_*

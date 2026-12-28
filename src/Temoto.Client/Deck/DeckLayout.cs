@@ -8,7 +8,7 @@ public enum Part { Card, Handle, Typed, ClearButton, Key, Pad, LeftButton, Middl
 public readonly record struct Placement(string Id, Part Part, Rect Bounds, DeckGroup? Group = null, KeyDef? Key = null, bool IsRound = false);
 
 /// <summary>What to lay out, apart from the space there is.</summary>
-public sealed record DeckOptions(string? Arrangement, double KeyboardShare, IReadOnlyList<IReadOnlyList<KeyDef>> Rows, bool Handles, bool Typed, bool View = false, Func<DeckGroup, bool>? Shows = null, bool Editing = false, bool Split = false,
+public sealed record DeckOptions(string? Arrangement, double KeyboardShare, IReadOnlyList<IReadOnlyList<KeyDef>> Rows, bool Typed, bool View = false, Func<DeckGroup, bool>? Shows = null, bool Editing = false, bool Split = false,
     IReadOnlyList<RadialHalf>? Radial = null, bool Clips = false);
 
 /// <summary>Works out where everything goes: each group a card, in the arrangement's lines.</summary>
@@ -19,7 +19,7 @@ public static class DeckLayout
     private const double HandleHeight = 18, TypedHeight = 42, ClearWidth = 42, TypedColumnWidth = 200, LeastPadWidth = 120, LeastRadialWidth = 150, LeastRadialRow = 34, LeastCircles = 142;
     /// <summary>From the typed bar's middle to the keyboard's, where the caret is.</summary>
     public const double CaretOffset = (ClearWidth + KeyGap) / 2;
-    private const double TallestPortraitRow = 58, WheelThickness = 54, ButtonColumnWidth = 84;
+    private const double TallestPortraitRow = 58, WheelThickness = 54;
 
     public static List<Placement> Compute(Size size, Thickness insets, DeckOptions options)
     {
@@ -48,7 +48,8 @@ public static class DeckLayout
         {
             // Its circles need all the room, but for the typed text if they're still big enough. That goes by the least
             // height there is, while editing, so that nothing moves when that begins.
-            var left = all.Height - EditHeight - Edge - CardGap - SmallHeight(DeckGroup.Typed, area, options) - Extra(options) - (circles[0].Above.Count + 1) * LeastRadialRow;
+            var editing = options with { Editing = true };
+            var left = all.Height - EditHeight - Edge - CardGap - SmallHeight(DeckGroup.Typed, area, editing) - Extra(editing) - (circles[0].Above.Count + 1) * LeastRadialRow;
             foreach (var half in new[] { DeckGroup.Keyboard, DeckGroup.KeyboardRight })
             {
                 if (left < LeastCircles || lines.Find(l => l.Contains(half)) is not { Count: 2 } line || !line.Contains(DeckGroup.Typed))
@@ -123,14 +124,9 @@ public static class DeckLayout
     private static bool IsBig(DeckGroup group) => Arrangement.IsKeyboard(group) || group == DeckGroup.Pad;
 
     /// <summary>What a card needs around its contents, from top to bottom.</summary>
-    private static double Extra(DeckOptions options) => 2 * CardPadding + (options.Handles ? HandleHeight : 0);
+    private static double Extra(DeckOptions options) => 2 * CardPadding + (options.Editing ? HandleHeight : 0);
 
-    private static double SmallWidth(DeckGroup group) => group switch
-    {
-        DeckGroup.Wheel or DeckGroup.Apps => WheelThickness + 2 * CardPadding,
-        DeckGroup.Typed => TypedColumnWidth,
-        _ => ButtonColumnWidth,
-    };
+    private static double SmallWidth(DeckGroup group) => group == DeckGroup.Typed ? TypedColumnWidth : WheelThickness + 2 * CardPadding;
 
     private static double SmallHeight(DeckGroup group, Rect area, DeckOptions options) =>
         Extra(options) + (group is DeckGroup.Wheel or DeckGroup.Apps ? WheelThickness : group == DeckGroup.Typed ? TypedHeight - 4 : Math.Clamp(area.Height * 0.1, 46, 72));
@@ -199,7 +195,7 @@ public static class DeckLayout
         var name = group == DeckGroup.KeyboardRight ? "Keyboard.2" : $"{group}";
         places.Add(new($"card.{name}", Part.Card, card, group));
         var inside = card.Deflate(CardPadding);
-        if (!options.Handles)
+        if (!options.Editing)
             return inside;
         places.Add(new($"handle.{name}", Part.Handle, inside.WithHeight(HandleHeight - 2), group));
         return new Rect(inside.X, inside.Y + HandleHeight, inside.Width, inside.Height - HandleHeight);

@@ -154,6 +154,13 @@ public sealed partial class MainViewModel : ObservableObject
         RecentStops = stops.Count == 0 ? "Nothing recorded." : string.Join("\n", stops);
     }
 
+    /// <summary>A text for the phone's clipboard.</summary>
+    public event Action<string>? CopyRequested;
+
+    /// <summary>All that's on the page, to send to someone.</summary>
+    [RelayCommand]
+    private void CopyStops() => CopyRequested?.Invoke($"{Version}\n{Crash}\n{RecentStops}");
+
     [RelayCommand]
     private void ClearCrash()
     {

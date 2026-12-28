@@ -5,7 +5,7 @@
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <RootNamespace>Temoto.Droid</RootNamespace>
     <ApplicationId>com.highverve.temoto</ApplicationId>
-    <ApplicationVersion>14</ApplicationVersion>
+    <ApplicationVersion>16</ApplicationVersion>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
@@ -27,8 +27,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Android" Version="$(AvaloniaVersion)" />
     <!-- Newer than Avalonia asks for: 2.88's native library lacks the 16 KB pages newer phones need. -->
-    <PackageReference Include="SkiaSharp" Version="3.119.1" />
-    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.4" />
     <ProjectReference Include="..\Temoto.Client\Temoto.Client.csproj" />
   </ItemGroup>
 </Project>

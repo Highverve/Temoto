@@ -61,6 +61,12 @@ public sealed unsafe partial class OpenApps : IOpenApps
         var window = (nint)id;
         if (!_windows.ContainsKey(window) || !IsWindow(window))
             return;
+        var front = GetForegroundWindow();
+        if (!IsIconic(window) && (front == window || GetAncestor(front, RootOwner) == window))
+        {
+            ShowWindowAsync(window, 6); // minimized, and the next one to the front
+            return;
+        }
         if (IsIconic(window))
             ShowWindowAsync(window, 9); // as big as it was
         // Windows lets only the program that had the last input choose who is in front. Moving the mouse by nothing makes that this one.

@@ -41,6 +41,7 @@ public sealed class MainView : UserControl
         model.SettingsRequested += _deck.EndEdit;
         _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing, model.Status.HasApps, model.Status.HasClips);
         _deck.CopyRequested += Copy;
+        model.CopyRequested += Copy;
         model.PropertyChanged += OnModelChanged;
         model.Settings.PropertyChanged += OnSettingChanged;
         platform.UprightAngleChanged += Orient;

@@ -253,7 +253,7 @@ public sealed class InputTests
             foreach (var share in isSplit ? new[] { 0.3, 0.5, 0.7 } : [0.5])
             {
                 bool Shows(DeckGroup g) => groups.Contains(g) && (hidden & 1 << (int)g) == 0;
-                var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, share, layer, true, true, true, Shows, isEditing, isSplit, radial, hasClips));
+                var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, share, layer, true, true, Shows, isEditing, isSplit, radial, hasClips));
                 string Why(string what) => $"{what}: {arrangement} without {hidden:b5}, editing {isEditing}";
                 void Check(bool isRight, Func<string> what) { if (!isRight) Assert.Fail(Why(what())); }
                 Check(all.Select(p => p.Id).Distinct().Count() == all.Count, () => "twice the same");
@@ -313,7 +313,7 @@ public sealed class InputTests
     public void The_typed_text_goes_over_a_radial_half_only_if_it_leaves_room(bool hasNumbers)
     {
         var places = DeckLayout.Compute(new(890, 411), new(0, 30, 0, 0), new DeckOptions("Typed,Keyboard|Pad,Buttons|Wheel|KeyboardRight", 0.5,
-            KeyboardLayers.Rows(Layer.Letters, hasNumbers), true, true, Split: true, Radial: KeyboardLayers.Radial(Layer.Letters, hasNumbers)));
+            KeyboardLayers.Rows(Layer.Letters, hasNumbers), true, Editing: true, Split: true, Radial: KeyboardLayers.Radial(Layer.Letters, hasNumbers)));
         Rect Of(string id) => places.Single(p => p.Id == id).Bounds;
         Assert.Equal(Of(hasNumbers ? "card.Pad" : "card.Keyboard").X, Of("card.Typed").X);
         Assert.InRange(Of("outer0.0").Width, 24, 60);

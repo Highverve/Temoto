@@ -14,7 +14,6 @@ public sealed record KnownPc(string Fingerprint, string Name, string Host, int P
 public sealed partial class ClientSettings : ObservableObject
 {
     [ObservableProperty] public partial OrientationMode Orientation { get; set; }
-    [ObservableProperty] public partial bool DragHandles { get; set; } = true;
 
     /// <summary>Brings settings from an earlier version up to date.</summary>
     internal void Upgrade()

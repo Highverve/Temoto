@@ -414,8 +414,8 @@ public sealed class DeckTests
         s.Deck.SetStatus("DESK", true, Viewing.None, hasApps: true);
         await s.Frames(500);
         LayoutSide Side() => angle == 0 ? s.Settings.Portrait : s.Settings.Landscape;
-        // By holding a handle.
-        await s.Tap("handle.Buttons", hold: 600);
+        Assert.Null(s.Deck.Find("handle.Buttons"));
+        await s.Tap("swap", hold: 600);
         Assert.True(s.Deck.IsEditing);
         await s.Frames(500);
         s.Sent.Clear();
@@ -498,14 +498,14 @@ public sealed class DeckTests
             await s.Frames(30);
         }
         uint[] Shown() => [.. s.Sent.OfType<Message.ShowWindow>().Select(m => m.Window)];
-        await Tap(-48); // in front already, and has no other window
+        await Tap(-48); // in front already, and has no other window: to be minimized
         await Tap(0);
         await Tap(0);
         await Tap(0);
         await Tap(0);
         await Tap(48);
         await Tap(100); // past the last
-        Assert.Equal([201u, 202u, 203u, 201u, 301u], Shown());
+        Assert.Equal([101u, 201u, 202u, 203u, 201u, 301u], Shown());
 
         s.Sent.Clear();
         s.Window.MouseDown(Along(0), MouseButton.Left);
@@ -765,7 +765,7 @@ public sealed class DeckTests
 
         // Each half and the typed text can be moved by themselves, and the arrangement for when it's together stays.
         await s.Frames(400);
-        await s.Tap("handle.Keyboard.2", hold: 600);
+        await s.Tap("swap", hold: 600);
         Assert.True(s.Deck.IsEditing);
         await s.Frames(500);
         await s.Shot("split-editing");
@@ -824,6 +824,7 @@ public sealed class DeckTests
     {
         s.Settings.Landscape = s.Settings.Landscape with { SplitKeyboard = true, RadialKeyboard = true };
         s.Platform.Hold(90);
+        s.Deck.Edit();
         await s.Frames(600);
         // Canvas (x, y) is at window (411 - y, x).
         async Task Move(string id, Func<Point> where)
@@ -835,8 +836,9 @@ public sealed class DeckTests
             s.Window.MouseUp(to, MouseButton.Left);
             await s.Frames(500);
         }
-        await Move("handle.Wheel", () => s.Find("handle.Keyboard.2") - new Point(40, 0));
+        await Move("card.Wheel", () => s.Find("handle.Keyboard.2") - new Point(40, 0) + (s.Find("card.Wheel") - s.Find("handle.Wheel")));
         Assert.DoesNotContain(s.Settings.Landscape.SplitArrangement?.Split('|') ?? [], l => l.Contains("Wheel") && l.Contains("Keyboard"));
+        Assert.NotNull(s.Settings.Landscape.SplitArrangement);
         var wheel = s.Find("card.Wheel").Y - s.Find("card.Keyboard.2").Y;
         await Move("handle.Typed", () => new(s.Find("handle.Typed").X, s.Find("handle.Keyboard").Y));
         Assert.StartsWith("Typed,Keyboard|", s.Settings.Landscape.SplitArrangement);
@@ -985,6 +987,7 @@ public sealed class DeckTests
     public Task Dragging_a_handle_moves_the_group_in_this_orientation_only() => Run(async s =>
     {
         s.Platform.Hold(90);
+        s.Deck.Edit();
         await s.Frames(600);
         // The buttons, from under the pad to a column of their own at the far left. Canvas (x, y) is at window (411 - y, x).
         var from = s.Find("handle.Buttons");
@@ -1117,8 +1120,10 @@ public sealed class DeckTests
     [Fact]
     public Task Dragging_the_wheel_beside_the_keyboard() => Run(async s =>
     {
-        var from = s.Find("handle.Wheel");
-        var to = s.Find("handle.Keyboard") - new Point(170, 0);
+        s.Deck.Edit();
+        await s.Frames(500);
+        var from = s.Find("card.Wheel"); // by its middle, as the × is over much of so narrow a one's handle
+        var to = s.Find("handle.Keyboard") - new Point(170, 0) + (from - s.Find("handle.Wheel"));
         s.Window.MouseDown(from, MouseButton.Left);
         for (var i = 1; i <= 10; i++)
         {

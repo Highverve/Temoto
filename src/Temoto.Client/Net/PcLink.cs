@@ -237,8 +237,11 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         Report(status, cancel);
         try
         {
-            var ends = await Task.WhenAny(WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, outgoing.Writer, stop.Token), PingAsync(outgoing.Writer, stop.Token));
+            Task[] all = [WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, outgoing.Writer, stop.Token), PingAsync(outgoing.Writer, stop.Token)];
+            var ends = await Task.WhenAny(all);
             await stop.CancelAsync();
+            // All of them, before the caller closes the connection: on Android that's native code, which mustn't be freed while in use.
+            await Task.WhenAll(all).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await ends;
         }
         catch (Exception e) when (IsNetwork(e) && !cancel.IsCancellationRequested)

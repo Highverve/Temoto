@@ -7,7 +7,7 @@ using Temoto.Protocol;
 
 namespace Temoto.Client.Deck;
 
-// The PC's open apps, as on its taskbar: a tap switches to one, again to its next window, and holding lists its windows.
+// The PC's open apps, as on its taskbar: a tap switches to one, again to its next window, or if it has but one minimizes that, and holding lists its windows.
 public sealed partial class DeckControl
 {
     private const double AppCell = 48, AppIconSize = 32, AppsDecayMs = 325, AppsStill = 0.02;
@@ -184,7 +184,7 @@ public sealed partial class DeckControl
             var at = app.Windows.ToList().FindIndex(w => w.Id == _apps.Active);
             if (at < 0)
                 SwitchTo(app.Latest);
-            else if (app.Windows.Count > 1)
+            else
                 SwitchTo(app.Windows[(at + 1) % app.Windows.Count].Id);
         }
     }
@@ -192,7 +192,8 @@ public sealed partial class DeckControl
     private void SwitchTo(uint window)
     {
         _send(new Message.ShowWindow(window));
-        _apps = _apps! with { Active = window }; // until the PC says
+        // Until the PC says. The one in front already it minimizes, unless that one won't, and then says which is in front now.
+        _apps = _apps! with { Active = window };
         InvalidateVisual();
     }
 

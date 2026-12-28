@@ -23,6 +23,8 @@ namespace Temoto.Droid;
 public sealed class MainActivity : AvaloniaMainActivity<App>
 {
     private static readonly AndroidPlatform Device = new();
+    /// <summary>What Avalonia draws on, only so that it's never collected: <see cref="HoldSurface"/>.</summary>
+    private static Surface? _surface;
 
     protected override AppBuilder CustomizeAppBuilder(AppBuilder builder) => base.CustomizeAppBuilder(builder).WithInterFont();
 
@@ -40,6 +42,7 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
     protected override void OnResume()
     {
         base.OnResume();
+        HoldSurface(Window!.DecorView);
         Device.Listen(true);
         App.Resumed();
     }
@@ -62,6 +65,27 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnWindowFocusChanged(hasFocus);
         if (hasFocus)
             HideBars();
+    }
+
+    /// <summary>
+    /// For each frame Avalonia 11 takes the surface's handle and passes it to Android, without holding on to the object
+    /// it's from. If that was collected in between, the handle is no longer good, and the app crashes in native code
+    /// (ANativeWindow_fromSurface). There's only one such object at a time, so having it here keeps the handle the same.
+    /// Avalonia 12 no longer does this.
+    /// </summary>
+    private static bool HoldSurface(View? view)
+    {
+        if (view is SurfaceView { Holder.Surface: { } surface })
+        {
+            _surface = surface;
+            return true;
+        }
+        for (var i = 0; view is ViewGroup group && i < group.ChildCount; i++)
+        {
+            if (HoldSurface(group.GetChildAt(i)))
+                return true;
+        }
+        return false;
     }
 
     // The bars' own swipe area would be under the bottom keys.

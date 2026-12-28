@@ -9,6 +9,6 @@ public interface IOpenApps
     Message.Apps List();
     /// <summary>An app's icon, a PNG; empty if there's none.</summary>
     byte[] Icon(ushort app);
-    /// <summary>Brings a window to the front, if it's one that was listed.</summary>
+    /// <summary>Brings a window to the front, or if it is there already, minimizes it; if it's one that was listed.</summary>
     void Show(uint window);
 }

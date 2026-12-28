@@ -3,7 +3,7 @@ using Avalonia.Media;
 namespace Temoto.Client.Theme;
 
 /// <summary>What moves behind the deck.</summary>
-public enum BackdropKind { None, Bokeh, Aurora, Temoto }
+public enum BackdropKind { None, Gradient, Bokeh, Aurora, Temoto }
 
 /// <summary>A theme: a tint for the surfaces and its own accent.</summary>
 public sealed record ThemePreset(string Name, double Hue, double Tint, Color Accent, bool IsPureBlack = false)
@@ -17,7 +17,7 @@ public sealed record Palette(Color Background, Color Pad, Color Key, Color Speci
 {
     public bool IsDark { get; init; }
     public BackdropKind Backdrop { get; init; }
-    /// <summary>How far the surfaces let what's behind them through: 1 with a backdrop, 0 without.</summary>
+    /// <summary>How far the surfaces let what's behind them through, 0 to 1; 0 without a backdrop.</summary>
     public double Glass { get; init; }
 
     public static IReadOnlyList<ThemePreset> Presets { get; } =
@@ -39,7 +39,7 @@ public sealed record Palette(Color Background, Color Pad, Color Key, Color Speci
 
     public static ThemePreset Preset(string name) => Presets.FirstOrDefault(p => p.Name == name) ?? Presets[0];
 
-    public static Palette Create(ThemePreset preset, bool dark, Color? accent, BackdropKind backdrop = BackdropKind.None)
+    public static Palette Create(ThemePreset preset, bool dark, Color? accent, BackdropKind backdrop = BackdropKind.None, double transparency = 1)
     {
         Color Tone(double lightness, double tint = 1) => new HslColor(1, dark ? preset.Hue : preset.LightHue, preset.Tint * tint, lightness).ToRgb();
         var main = accent ?? preset.Accent;
@@ -50,7 +50,7 @@ public sealed record Palette(Color Background, Color Pad, Color Key, Color Speci
             (true, false) => new(Tone(0.085), Tone(0.125), Tone(0.215), Tone(0.15), Tone(0.95, 0.5), Tone(0.68, 0.5), main, onAccent),
             _ => new(Tone(0.90), Tone(0.955), Tone(0.995), Tone(0.82), Tone(0.12), Tone(0.38, 0.7), main, onAccent),
         };
-        return made with { IsDark = dark, Backdrop = backdrop, Glass = backdrop == BackdropKind.None ? 0 : 1 };
+        return made with { IsDark = dark, Backdrop = backdrop, Glass = backdrop == BackdropKind.None ? 0 : Math.Clamp(transparency, 0, 1) };
     }
 
     public static Palette Lerp(Palette a, Palette b, double t) => t >= 1 ? b : new(

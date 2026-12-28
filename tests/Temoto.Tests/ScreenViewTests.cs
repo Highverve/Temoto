@@ -19,6 +19,7 @@ public sealed class ScreenViewTests(ITestOutputHelper output)
         {
             if (screen.Next(width, height) is not { Image.Length: > 0 } view)
                 continue;
+            Assert.NotNull(view.Mouse);
             sizes.Add(view.Encode().Length);
             using var picture = SKBitmap.Decode(view.Image);
             Assert.Equal((double)width / height, (double)picture.Width / picture.Height, 0.02);
@@ -43,18 +44,18 @@ public sealed class ScreenViewTests(ITestOutputHelper output)
     [Fact]
     public async Task A_picture_crosses_whole_but_only_toward_the_phone()
     {
-        var sent = new Message.View(4096, 40000, [.. Enumerable.Range(0, Message.MaxImage).Select(i => (byte)i)]);
+        var sent = new Message.View(4096, 40000, [.. Enumerable.Range(0, Message.MaxImage).Select(i => (byte)i)], (-1920, 70000));
         var got = Assert.IsType<Message.View>(await Message.ReadAsync(new MemoryStream(sent.Encode()), default, withViews: true));
-        Assert.Equal((sent.Width, sent.Height), (got.Width, got.Height));
+        Assert.Equal((sent.Width, sent.Height, sent.Mouse), (got.Width, got.Height, got.Mouse));
         Assert.Equal(sent.Image, got.Image);
         await Assert.ThrowsAsync<InvalidDataException>(() => Message.ReadAsync(new MemoryStream(sent.Encode()), default));
     }
 
-    [Theory, InlineData(true, false), InlineData(true, true), InlineData(false, true)]
-    public void An_earlier_phone_still_reads_whether_it_is_paired(bool paired, bool canView)
+    [Theory, InlineData(true, Viewing.None), InlineData(true, Viewing.Centered), InlineData(true, Viewing.Placed), InlineData(false, Viewing.Placed)]
+    public void An_earlier_phone_still_reads_whether_it_is_paired(bool paired, Viewing viewing)
     {
-        var frame = new Message.Welcome(1, paired, "PC", canView).Encode();
+        var frame = new Message.Welcome(1, paired, "PC", viewing).Encode();
         Assert.Equal(paired, frame[3] != 0);
-        Assert.Equal(new Message.Welcome(1, paired, "PC", paired && canView), Message.Decode(frame.AsSpan(2)));
+        Assert.Equal(new Message.Welcome(1, paired, "PC", paired ? viewing : Viewing.None), Message.Decode(frame.AsSpan(2)));
     }
 }

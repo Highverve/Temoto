@@ -5,12 +5,12 @@
 - **Shift, Ctrl, Alt:** tap for the next key, double-tap to lock, or hold while pressing others. Win: tap, then a key; tap twice for the Start menu.
 - **Hold a letter** for its corner symbol and accents; slide to choose.
 - **Slide on the space bar** to move the caret (with Shift to select, with Ctrl by words).
-- **Trackpad:** tap to click, two fingers to right-click or scroll, three to middle-click; tap then drag to drag.
-- **PC's screen on the pad:** the eye at the bottom shows the PC's screen around its mouse, and the bar above it zooms. It is sent only while it's showing, over the same encrypted connection, and never kept. To rule it out, turn off "Let paired phones see the screen around the mouse" on the PC.
+- **Trackpad:** tap to click, two fingers to right-click or scroll, three to middle-click; tap, then hold and move to drag.
+- **PC's screen on the pad:** the eye at the bottom shows the PC's screen around its mouse, and the bar above it zooms. The view glides after the mouse; Settings > Mouse has how smoothly, or turns that off. It is sent only while it's showing, over the same encrypted connection, and never kept. To rule it out, turn off "Let paired phones see the screen around the mouse" on the PC.
 - **Scroll wheel:** touch or drag the dot off the middle and hold; it scrolls steadily, faster the farther out. Let go to stop. Lying down, left is up and right is down.
 - **Layout:** drag a handle to move the keyboard, pad, buttons or scroll wheel. The buttons and wheel also fit beside the keyboard or pad in portrait, and above or below them in landscape. Each way up is remembered separately.
 - **Typed text:** the bar above the keys shows what you typed and the last shortcut; it is never saved. Tap in it, or slide along it, to move the caret on the PC. The bin clears it, with a second tap to confirm.
-- **Look:** the theme sets the colors, and any animated background takes them on.
+- **Look:** the theme sets the colors, and any animated background takes them on. The transparency slider sets how much of it shows through the keys and buttons.
 - **Settings > About** shows the last crash, if any, and why Android last ended the app.
 - **Fn** has F1 to F12, Home, End, Page Up and Down, Delete and the media keys.
 

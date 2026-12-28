@@ -66,12 +66,17 @@ public sealed partial class ClientSettings : ObservableObject
     [ObservableProperty] public partial bool ShowView { get; set; }
     /// <summary>How big one of the PC's pixels is on the pad, in DIP.</summary>
     [ObservableProperty] public partial double ViewZoom { get; set; } = 1;
+    /// <summary>The view glides after the mouse instead of keeping it in the middle; <see cref="ViewSmoothness"/>, 0 to 1, is how far it may fall behind.</summary>
+    [ObservableProperty] public partial bool SmoothView { get; set; } = true;
+    [ObservableProperty] public partial double ViewSmoothness { get; set; } = 0.5;
 
     [ObservableProperty] public partial ThemeMode ThemeMode { get; set; }
     [ObservableProperty] public partial string Theme { get; set; } = "Graphite";
     /// <summary>What moves behind the deck, in the theme's colors; null only in a file from before it was its own setting.</summary>
     [ObservableProperty] public partial BackdropKind? Backdrop { get; set; }
     [ObservableProperty] public partial bool AnimateBackdrop { get; set; } = true;
+    /// <summary>How far the deck lets the background through, 0 to 1.</summary>
+    [ObservableProperty] public partial double Transparency { get; set; } = 0.55;
     /// <summary>#RRGGBB, or null for the theme's own.</summary>
     [ObservableProperty] public partial string? Accent { get; set; }
 

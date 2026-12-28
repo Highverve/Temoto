@@ -353,9 +353,9 @@ public sealed class DeckTests
         Assert.Null(Asked()); // nobody to ask
         s.Deck.SetStatus("DESK", true);
         Assert.Null(Asked()); // an earlier version, which would hang up
-        s.Deck.SetStatus("DESK", true, canView: true);
+        s.Deck.SetStatus("DESK", true, Viewing.Placed);
         var at1 = Asked()!;
-        Assert.InRange(at1.Width, 250, 411);
+        Assert.InRange(at1.Width, 250, 411 * 1.5);
 
         using (var screen = new ScreenView())
             s.Deck.ShowView(screen.Next(at1.Width, at1.Height)!);
@@ -367,10 +367,13 @@ public sealed class DeckTests
         s.Window.MouseMove(zoom + new Point(400, 0));
         s.Window.MouseUp(zoom + new Point(400, 0), MouseButton.Left);
         Assert.Equal(4, s.Settings.ViewZoom, 3);
+        await s.Frames(700);
         Assert.Equal(at1.Width / 4.0, Asked()!.Width, 1.0);
         s.Window.MouseDown(zoom - new Point(130, 0), MouseButton.Left); // minus
         s.Window.MouseUp(zoom - new Point(130, 0), MouseButton.Left);
         Assert.Equal(4 / Math.Pow(16, 0.125), s.Settings.ViewZoom, 3);
+        await s.Frames(60);
+        await s.Shot("zoom-tapped");
 
         s.Model.ShowSettings(false);
         Assert.True(Asked()!.IsNothing);
@@ -378,6 +381,111 @@ public sealed class DeckTests
         Assert.False(Asked()!.IsNothing);
         await s.Tap("view");
         Assert.True(Asked()!.IsNothing);
+    });
+
+    /// <summary>A PC that takes a while to answer, with its mouse always on the move.</summary>
+    [Theory, InlineData(true, 1), InlineData(true, 0), InlineData(false, 0.5)]
+    public Task The_view_never_runs_out_of_picture(bool isSmooth, double smoothness) => Run(async s =>
+    {
+        (s.Settings.SmoothView, s.Settings.ViewSmoothness) = (isSmooth, smoothness);
+        s.Deck.SetStatus("DESK", true, Viewing.Placed);
+        s.Settings.ShowView = true;
+        await s.Frames(500);
+        using var bitmap = new SkiaSharp.SKBitmap(90, 80);
+        var image = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 50).ToArray();
+        var late = new Queue<Message.Watch>();
+        var (checks, lagged, mouse) = (0, 0.0, 0);
+        async Task Go(int frames)
+        {
+            for (var i = 0; i < frames; i++)
+            {
+                late.Enqueue(s.Sent.OfType<Message.Watch>().Last());
+                mouse += 9;
+                if (late.Count > 6 && late.Dequeue() is { IsNothing: false } asked && i % 2 == 0)
+                    s.Deck.ShowView(new Message.View(asked.Width, asked.Height, image, (mouse, -mouse / 2)));
+                await s.Frames(1);
+                if (s.Deck.Sight is not var (shown, picture))
+                    continue;
+                checks++;
+                lagged = Math.Max(lagged, picture.Center.X - shown.Center.X);
+                Assert.True(picture.Inflate(1.5).Contains(shown), $"{shown} isn't all in {picture}");
+            }
+        }
+        await Go(30);
+        foreach (var zoom in new[] { 0.25, 4, 0.25, 1, 3, 2.5, 0.4, 4 }) // the big jumps, and changes of mind
+        {
+            s.Settings.ViewZoom = zoom;
+            await Go(zoom == 1 ? 5 : 28);
+        }
+        Assert.True(checks > 150);
+        if (isSmooth)
+            Assert.True(lagged > 5);
+        else
+            Assert.InRange(lagged, 0, 0.01);
+        await Go(20);
+        Assert.Equal(s.Sent.OfType<Message.Watch>().Last().Width, s.Deck.Sight!.Value.Picture.Width); // and it settled
+    });
+
+    [Fact]
+    public Task The_view_comes_to_rest_on_the_mouse() => Run(async s =>
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(90, 80);
+        var image = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 50).ToArray();
+        s.Deck.SetStatus("DESK", true, Viewing.Placed);
+        s.Settings.ShowView = true;
+        await s.Frames(500);
+        var asked = s.Sent.OfType<Message.Watch>().Last();
+        Assert.True(asked.Placed);
+        s.Deck.ShowView(new(asked.Width, asked.Height, image, (100, 100)));
+        await s.Frames(50);
+        s.Deck.ShowView(new(asked.Width, asked.Height, image, (140, 100)));
+        await s.Frames(30);
+        Assert.InRange(s.Deck.Sight!.Value.Shown.Center.X, 100.5, 139);
+        await s.Frames(1500);
+        Assert.Equal(140, s.Deck.Sight!.Value.Shown.Center.X, 0.01);
+    });
+
+    [Fact]
+    public Task Presses_light_up_smoothly_and_fade() => Run(async s =>
+    {
+        foreach (var id in new[] { "left", "key4.3", "settings" })
+        {
+            s.Deck.TapLight(id);
+            List<(double Heat, double Scale)> frames = [];
+            for (var i = 0; i < 40; i++)
+            {
+                s.Deck.PressFrame(16);
+                frames.Add(s.Deck.Press(id));
+            }
+            Assert.InRange(frames[0].Heat, 0.2, 0.6);
+            Assert.InRange(frames.Max(f => f.Heat), 0.9, 1);
+            Assert.True(frames.Max(f => f.Scale) > 1.02);
+            Assert.InRange(frames[^1].Heat, 0, 0.05);
+            await s.Frames(900);
+            Assert.Equal((0, 1), s.Deck.Press(id));
+        }
+        s.Window.MouseDown(s.Find("left"), MouseButton.Left);
+        await s.Frames(40);
+        await s.Shot("press-early");
+        await s.Frames(500);
+        Assert.Equal(1, s.Deck.Press("left").Heat);
+        Assert.True(s.Deck.Press("left").Scale > 1.02);
+        await s.Shot("press-held");
+        s.Window.MouseUp(s.Find("left"), MouseButton.Left);
+        await s.Tap("key5.2"); // Ctrl stays lit a little, for the next key
+        await s.Frames(700);
+        Assert.Equal(0.45, s.Deck.Press("key5.2").Heat);
+        s.Window.MouseDown(s.Find("pad") + new Point(-60, 40), MouseButton.Left);
+        await s.Frames(200);
+        await s.Frames(300);
+        Assert.Equal(new Vector(-60, 40), s.Deck.SightAt);
+        s.Window.MouseMove(s.Find("pad") + new Point(-90, 80));
+        await s.Frames(400);
+        Assert.Equal(new Vector(-90, 80), s.Deck.SightAt);
+        await s.Shot("pad-touched");
+        s.Window.MouseUp(s.Find("pad") + new Point(-90, 80), MouseButton.Left);
+        await s.Frames(1700);
+        Assert.Equal(default, s.Deck.SightAt); // and home again
     });
 
     [Fact]
@@ -433,9 +541,10 @@ public sealed class DeckTests
         Assert.Equal(SettingsPage.Pc, s.Model.Page);
     });
 
-    [Theory, InlineData(BackdropKind.Bokeh, "Ocean"), InlineData(BackdropKind.Aurora, "Polar"), InlineData(BackdropKind.Temoto, "Temoto")]
+    [Theory, InlineData(BackdropKind.Gradient, "Grape"), InlineData(BackdropKind.Bokeh, "Ocean"), InlineData(BackdropKind.Aurora, "Polar"), InlineData(BackdropKind.Temoto, "Temoto")]
     public Task Backgrounds(BackdropKind kind, string theme) => Run(async s =>
     {
+        s.Settings.AnimateBackdrop = true;
         s.Deck.SetStatus("DESK", true);
         (s.Settings.Theme, s.Settings.Backdrop) = (theme, kind);
         await s.Tap("key4.4");
@@ -443,6 +552,27 @@ public sealed class DeckTests
         s.Window.MouseDown(s.Find("pad"), MouseButton.Left);
         await s.Frames(250);
         await s.Shot($"{kind}-dark");
+        s.Settings.Transparency = 1;
+        s.Deck.IsVisible = false;
+        await s.Frames(300);
+        await s.Shot($"{kind}-alone");
+        if (kind != BackdropKind.Temoto)
+        {
+            // It reaches every quarter of the window, not just the first.
+            using var file = new MemoryStream();
+            s.Window.CaptureRenderedFrame()!.Save(file);
+            using var shot = SkiaSharp.SKBitmap.Decode(file.ToArray());
+            foreach (var (x, y) in new[] { (0, 0), (1, 0), (0, 1), (1, 1) })
+            {
+                var colors = Enumerable.Range(0, 2000).Select(i => shot.GetPixel((x * shot.Width + i % 40 * shot.Width / 40) / 2, (y * shot.Height + i / 40 * shot.Height / 50) / 2)).Distinct().Count();
+                Assert.True(colors > 15, $"{colors} colors at {x}, {y}");
+            }
+        }
+        var snakes = s.Window.GetVisualDescendants().OfType<Backdrop>().Single().Snakes.ToList();
+        for (var i = 0; i < 5000 && snakes.Count > 0 && !snakes.Any(n => n.Box is { IsBox: true, For: > 0.6 }); i++)
+            snakes.ForEach(n => n.Advance(0.05));
+        await s.Shot($"{kind}-box");
+        s.Deck.IsVisible = true;
         s.Window.MouseUp(s.Find("pad"), MouseButton.Left);
         s.Settings.ThemeMode = ThemeMode.Light;
         s.Platform.Hold(90);

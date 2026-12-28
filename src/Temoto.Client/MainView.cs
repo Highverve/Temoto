@@ -33,7 +33,7 @@ public sealed class MainView : UserControl
         Content = new Panel { Children = { _backdrop, _deck, _page } };
 
         _deck.SettingsRequested += model.ShowSettings;
-        _deck.SetStatus(model.StatusText, model.IsConnected, model.CanView);
+        _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing);
         model.PropertyChanged += OnModelChanged;
         model.Settings.PropertyChanged += OnSettingChanged;
         platform.UprightAngleChanged += Orient;
@@ -113,7 +113,7 @@ public sealed class MainView : UserControl
         }
         else if (e.PropertyName == nameof(MainViewModel.StatusText))
         {
-            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.CanView);
+            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.Viewing);
         }
     }
 
@@ -130,7 +130,7 @@ public sealed class MainView : UserControl
             case nameof(ClientSettings.AnimateBackdrop):
                 RunBackdrop();
                 break;
-            case nameof(ClientSettings.ThemeMode) or nameof(ClientSettings.Theme) or nameof(ClientSettings.Accent) or nameof(ClientSettings.Backdrop):
+            case nameof(ClientSettings.ThemeMode) or nameof(ClientSettings.Theme) or nameof(ClientSettings.Accent) or nameof(ClientSettings.Backdrop) or nameof(ClientSettings.Transparency):
                 ApplyPalette();
                 break;
         }
@@ -145,7 +145,7 @@ public sealed class MainView : UserControl
             ThemeMode.Dark => true,
             _ => ActualThemeVariant == ThemeVariant.Dark,
         };
-        return Palette.Create(Palette.Preset(settings.Theme), isDark, Color.TryParse(settings.Accent, out var accent) ? accent : null, settings.Backdrop ?? BackdropKind.None);
+        return Palette.Create(Palette.Preset(settings.Theme), isDark, Color.TryParse(settings.Accent, out var accent) ? accent : null, settings.Backdrop ?? BackdropKind.None, settings.Transparency);
     }
 
     private void ApplyPalette()

@@ -26,10 +26,14 @@ dotnet publish "%~dp0src\Temoto.Host\Temoto.Host.csproj" -c Release -r win-x64 -
 if errorlevel 1 goto pcfailed
 copy /y "%work%\pc\Temoto.exe" "%dist%\Temoto.exe" >nul
 if errorlevel 1 goto pclocked
+if exist "%dist%\Temoto-new.exe" del "%dist%\Temoto-new.exe"
 echo Made dist\Temoto.exe
 goto done
 :pclocked
-echo FAILED: dist\Temoto.exe was not updated. If Temoto is running, exit it from its tray icon and run this again.
+rem Windows won't replace a program that's running, so the new one goes beside it.
+copy /y "%work%\pc\Temoto.exe" "%dist%\Temoto-new.exe" >nul
+if errorlevel 1 goto pcfailed
+echo Made dist\Temoto-new.exe, as Temoto.exe is running. Exit it from its tray icon, then replace it with the new one.
 set "result=1"
 goto done
 :pcfailed

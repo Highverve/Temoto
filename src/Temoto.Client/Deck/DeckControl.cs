@@ -24,6 +24,8 @@ public sealed partial class DeckControl : Control
     private const double NearEnough = 14, SlideOff = 10, SpaceSlop = 14, SpaceStep = 13;
     private const double ChoiceWidth = 42;
     private const double DragSlop = 6, DragStick = 16;
+    private const double HeatMs = 28, CoolMs = 110, SpringPace = 0.034, SpringDamping = 0.42, MostGrowth = 0.1, GrowBy = 7;
+    private const double BubbleMs = 150;
     private const double DotWidth = 28, DotHeight = 58, DotMargin = 8, DotBorder = 3;
 
     private readonly record struct Pose(Point Center, Size Size, double Angle);
@@ -33,6 +35,10 @@ public sealed partial class DeckControl : Control
         public string Id { get; } = id;
         public Placement Place;
         public Pose From, To, Now;
+        /// <summary>Just pressed, and still to light up: even the quickest tap does, before it fades.</summary>
+        public bool IsRising;
+        /// <summary>How far it's lit in the accent, 0 to 1, and how far it's grown under a finger, on a spring to 1.</summary>
+        public double Heat, Growth, GrowthSpeed;
     }
 
     private sealed class Touch(Element on, Point at, long began)
@@ -44,6 +50,10 @@ public sealed partial class DeckControl : Control
         public bool IsDone;
         public bool IsChoosing;
         public int Choice;
+        /// <summary>Where the mark on the choice is, on its way to it.</summary>
+        public double Mark;
+        /// <summary>When its bubble came up.</summary>
+        public long PoppedAt = began;
         public bool IsSwiping;
         public long? RepeatAt;
         /// <summary>As it was pressed: the element under the finger may become another layer's key.</summary>
@@ -81,7 +91,8 @@ public sealed partial class DeckControl : Control
     private long _clearAt = -10_000;
     private bool _isBlinkDue;
     private bool _isTicking;
-    private (string Text, bool IsConnected, bool CanView) _status = ("", false, false);
+    private long _tickedAt;
+    private (string Text, bool IsConnected, Viewing Viewing) _status = ("", false, Viewing.None);
 
     public DeckControl(ClientSettings settings, IPlatform platform, Action<Message> send, Palette palette)
     {
@@ -90,18 +101,22 @@ public sealed partial class DeckControl : Control
         _typedBar = new TypedBar(_typed);
         _palette = _paletteFrom = _paletteTo = palette;
         _modifiers = new ModifierKeys(send);
-        _modifiers.Changed += InvalidateVisual;
+        _modifiers.Changed += () => Wake();
         _trackpad = new Trackpad(send, _modifiers, settings);
         _bar = new ScrollStick(send, settings);
         ClipToBounds = true;
+        _thumbAt = _shownAt = ZoomAt;
         settings.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(ClientSettings.PortraitArrangement) or nameof(ClientSettings.LandscapeArrangement)
                 or nameof(ClientSettings.PortraitKeyboardShare) or nameof(ClientSettings.LandscapeKeyboardShare)
                 or nameof(ClientSettings.NumberRow) or nameof(ClientSettings.DragHandles) or nameof(ClientSettings.ShowTyped) or nameof(ClientSettings.ShowView))
                 Rearrange(animate: true);
-            else if (e.PropertyName == nameof(ClientSettings.ViewZoom))
+            else if (e.PropertyName is nameof(ClientSettings.ViewZoom) or nameof(ClientSettings.SmoothView) or nameof(ClientSettings.ViewSmoothness))
+            {
                 Watch();
+                Wake();
+            }
         };
         platform.SafeInsetsChanged += () => Rearrange(animate: false);
     }
@@ -129,11 +144,11 @@ public sealed partial class DeckControl : Control
         Wake();
     }
 
-    public void SetStatus(string text, bool isConnected, bool canView = false)
+    public void SetStatus(string text, bool isConnected, Viewing viewing = Viewing.None)
     {
         if (_status.IsConnected && !isConnected)
             CancelTouches();
-        _status = (text, isConnected, canView);
+        _status = (text, isConnected, viewing);
         Watch();
         InvalidateVisual();
     }
@@ -222,6 +237,15 @@ public sealed partial class DeckControl : Control
             LetGo(touch);
     }
 
+    /// <summary>How lit and how big a thing is. For tests.</summary>
+    internal (double Heat, double Scale) Press(string id) => _elements.First(e => e.Id == id) is var e ? (e.Heat, ScaleOf(e)) : default;
+
+    /// <summary>The quickest tap there could be, without its effect. For tests.</summary>
+    internal void TapLight(string id) => _elements.First(e => e.Id == id).IsRising = true;
+
+    /// <summary>One frame of the presses, however busy the PC is. For tests.</summary>
+    internal void PressFrame(double ms) => Press(Now, ms);
+
     /// <summary>Where a thing is, in the window. For tests.</summary>
     internal Point? Find(string id) => _elements.FirstOrDefault(e => e.Id == id)?.To.Center;
 
@@ -255,7 +279,9 @@ public sealed partial class DeckControl : Control
     {
         _isTicking = false;
         var now = Now;
-        var isMoving = Move(now);
+        var passed = Math.Clamp(now - _tickedAt, 0, 33);
+        _tickedAt = now;
+        var isMoving = Move(now) | Press(now, passed) | MoveView(now, passed) | MoveSight(passed);
         var wasScrolling = _bar.IsActive;
         _bar.Tick(now);
         _trackpad.Tick(now);
@@ -320,6 +346,65 @@ public sealed partial class DeckControl : Control
         double Mix(double a, double b) => a + (b - a) * eased;
     }
 
+    /// <summary>Lights up and grows what's pressed, and lets go of what isn't.</summary>
+    private bool Press(long now, double passed)
+    {
+        var isMoving = false;
+        foreach (var e in _elements)
+        {
+            var isPressed = e.IsRising || _touches.Values.Any(t => !t.IsDone && t.On.Id == e.Id);
+            var heat = isPressed ? 1 : Lit(e);
+            var growth = isPressed ? 1 : 0;
+            if (e.Heat == heat && e.Growth == growth && e.GrowthSpeed == 0)
+            {
+                e.IsRising = false;
+                continue;
+            }
+            isMoving = true;
+            e.Heat += (heat - e.Heat) * Ease.Toward(passed, heat > e.Heat ? HeatMs : CoolMs);
+            if (Math.Abs(heat - e.Heat) < 0.01)
+                e.Heat = heat;
+            e.IsRising &= e.Heat < 0.9;
+            // In small steps, or a late frame would throw the spring.
+            const double step = 3;
+            for (var left = passed; left > 0; left -= step)
+            {
+                var ms = Math.Min(step, left);
+                e.GrowthSpeed += (SpringPace * SpringPace * (growth - e.Growth) - 2 * SpringDamping * SpringPace * e.GrowthSpeed) * ms;
+                e.Growth += e.GrowthSpeed * ms;
+            }
+            if (Math.Abs(growth - e.Growth) < 0.01 && Math.Abs(e.GrowthSpeed) < 0.0005)
+                (e.Growth, e.GrowthSpeed) = (growth, 0);
+        }
+        foreach (var touch in _touches.Values.Where(t => t is { IsDone: false, Key.Kind: KeyKind.Character }))
+        {
+            isMoving |= now - touch.PoppedAt < BubbleMs + 40;
+            if (!touch.IsChoosing || touch.Mark == touch.Choice)
+                continue;
+            touch.Mark = Math.Abs(touch.Choice - touch.Mark) < 0.01 ? touch.Choice : touch.Mark + (touch.Choice - touch.Mark) * Ease.Toward(passed, 45);
+            isMoving = true;
+        }
+        return isMoving;
+    }
+
+    /// <summary>How far a thing is lit without a finger on it.</summary>
+    private double Lit(Element element) => element.Place switch
+    {
+        { Part: Part.Key, Key: { Kind: KeyKind.Modifier } key } when _modifiers[key.Pc] is { IsActive: true } latch =>
+            // Shift shows a single tap by its filled arrow, as on Gboard; the others have no arrow, so by a tint.
+            latch.State == LatchState.Locked ? 1 : latch.Key == PcKey.Shift ? 0 : 0.45,
+        { Part: Part.SwapButton } when _swapArmedUntil is not null => 1,
+        { Part: Part.ClearButton } when _clearArmedUntil is not null => 1,
+        _ => 0,
+    };
+
+    private static bool Grows(Part part) => part is Part.Key or Part.LeftButton or Part.MiddleButton or Part.RightButton
+        or Part.ClearButton or Part.SettingsButton or Part.SwapButton or Part.ViewButton;
+
+    /// <summary>By a tenth, or for anything big by a few DIP.</summary>
+    private static double ScaleOf(Element e) => !Grows(e.Place.Part) ? 1
+        : 1 + e.Growth * Math.Min(MostGrowth, GrowBy / Math.Max(1, Math.Max(e.Now.Size.Width, e.Now.Size.Height)));
+
     // ---- Touch ----
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -338,6 +423,7 @@ public sealed partial class DeckControl : Control
                 Commit(earlier);
         }
         var touch = _touches[e.Pointer.Id] = new Touch(element, at, now);
+        element.IsRising = true;
         if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status or Part.ZoomBar) && _settings.Haptics)
             _platform.Haptic();
         switch (element.Place.Part)
@@ -376,6 +462,11 @@ public sealed partial class DeckControl : Control
         {
             case Part.Pad:
                 _trackpad.Move(e.Pointer.Id, at, now);
+                if (!_settings.ShowView)
+                {
+                    InvalidateVisual(); // its pattern lights up around the finger
+                    Wake();
+                }
                 break;
             case Part.ScrollBar:
                 _bar.Hold(OnBar(touch.On, at), now);
@@ -395,7 +486,9 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Key when touch.Key!.Kind == KeyKind.Character
                 && Distance(touch.On.Place.Bounds, at) > SlideOff && At(at) is { Place.Key.Kind: KeyKind.Character } other && other != touch.On:
-                (touch.On, touch.Key, touch.Began) = (other, other.Place.Key, now); // slid onto the key that was meant
+                (touch.On, touch.Key, touch.Began, touch.PoppedAt) = (other, other.Place.Key, now, now); // slid onto the key that was meant
+                other.IsRising = true;
+                Wake();
                 InvalidateVisual();
                 break;
         }
@@ -407,6 +500,7 @@ public sealed partial class DeckControl : Control
         if (!_touches.Remove(e.Pointer.Id, out var touch))
             return;
         e.Handled = true;
+        Wake();
         InvalidateVisual();
         if (touch.IsDone)
             return;
@@ -549,6 +643,7 @@ public sealed partial class DeckControl : Control
         else if (key.Alternates.Count > 0 && !touch.IsChoosing && now - touch.Began >= HoldMs)
         {
             touch.IsChoosing = true;
+            touch.PoppedAt = now;
             if (_settings.Haptics)
                 _platform.Haptic();
             Choose(touch);
@@ -563,6 +658,7 @@ public sealed partial class DeckControl : Control
         if (choice == touch.Choice)
             return;
         touch.Choice = choice;
+        Wake();
         InvalidateVisual();
     }
 
@@ -723,9 +819,10 @@ public sealed partial class DeckControl : Control
         foreach (var e in _elements.OrderBy(e => dragged is not null && e.Place.Group == dragged).ThenByDescending(e => e.Now.Size.Width * e.Now.Size.Height))
         {
             var center = dragged is not null && e.Place.Group == dragged ? e.Now.Center + offset : e.Now.Center;
-            var pose = Matrix.CreateRotation(Matrix.ToRadians(e.Now.Angle)) * Matrix.CreateTranslation(center.X, center.Y);
+            var scale = ScaleOf(e);
+            var pose = Matrix.CreateScale(scale, scale) * Matrix.CreateRotation(Matrix.ToRadians(e.Now.Angle)) * Matrix.CreateTranslation(center.X, center.Y);
             using (context.PushTransform(pose))
-                Draw(context, e, new Rect(e.Now.Size).Translate(new Vector(-e.Now.Size.Width / 2, -e.Now.Size.Height / 2)), held.Any(t => t.On.Id == e.Id));
+                Draw(context, e, new Rect(e.Now.Size).Translate(new Vector(-e.Now.Size.Width / 2, -e.Now.Size.Height / 2)));
         }
         using (context.PushTransform(Turn.ToWindow(Bounds.Size, _angle)))
         {
@@ -739,8 +836,11 @@ public sealed partial class DeckControl : Control
         }
     }
 
-    private void Draw(DrawingContext context, Element element, Rect r, bool isHeld)
+    private void Draw(DrawingContext context, Element element, Rect r)
     {
+        var heat = element.Heat;
+        // What's on a button grows a little more than it.
+        var swell = 1 + 0.12 * element.Growth;
         switch (element.Place.Part)
         {
             case Part.Card:
@@ -750,52 +850,50 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Handle:
                 var grip = new Rect(r.Center.X - 20, r.Center.Y - 2, 40, 4);
-                Fill(context, isHeld ? _palette.Accent : WithAlpha(_palette.Muted, 0.55), grip, 2);
+                Fill(context, Palette.Mix(WithAlpha(_palette.Muted, 0.55), _palette.Accent, heat), grip, 2);
                 break;
             case Part.Typed:
                 Fill(context, See(_palette.Pad, 0.5), r, 8);
                 _typedBar.Draw(context, r, _palette, Now);
                 break;
             case Part.ClearButton:
-                DrawClear(context, r, isHeld);
+                DrawClear(context, r, heat, swell);
                 break;
             case Part.Key:
-                DrawKey(context, element.Place.Key!, r, isHeld);
+                DrawKey(context, element.Place.Key!, r, heat, swell);
                 break;
             case Part.Pad:
                 Fill(context, See(_palette.Pad, 0.8), r, 14);
                 if (_settings.ShowView)
                     DrawView(context, r);
+                else
+                    DrawPattern(context, r, element);
                 break;
             case Part.ZoomBar:
-                DrawZoom(context, r, isHeld);
+                DrawZoom(context, r, element);
                 break;
             case Part.ViewButton:
-                if (isHeld)
-                    Fill(context, _palette.SpecialKey, r, 10);
-                DrawIcon(context, Icon.Eye, r.Center, 24, _settings.ShowView ? _palette.Accent : _palette.Muted);
+                Fill(context, WithAlpha(_palette.SpecialKey, heat), r, 10);
+                DrawIcon(context, Icon.Eye, r.Center, 24 * swell, _settings.ShowView ? _palette.Accent : _palette.Muted);
                 break;
             case Part.LeftButton or Part.MiddleButton or Part.RightButton:
-                Fill(context, isHeld ? _palette.Accent : See(_palette.Key, 0.35), r, 10);
+                Fill(context, Palette.Mix(See(_palette.Key, 0.35), _palette.Accent, heat), r, 10);
                 var part = ButtonOf(element) switch { MouseButton.Left => Icon.MouseLeft, MouseButton.Right => Icon.MouseRight, _ => Icon.MouseMiddle };
-                DrawIcon(context, Icon.Mouse, r.Center, 30, isHeld ? _palette.OnAccent : _palette.Muted);
-                DrawIcon(context, part, r.Center, 30, isHeld ? _palette.OnAccent : _palette.Accent);
+                DrawIcon(context, Icon.Mouse, r.Center, 30 * swell, Palette.Mix(_palette.Muted, _palette.OnAccent, heat));
+                DrawIcon(context, part, r.Center, 30 * swell, Palette.Mix(_palette.Accent, _palette.OnAccent, heat));
                 break;
             case Part.ScrollBar:
-                DrawScrollBar(context, r, isHeld);
+                DrawScrollBar(context, r, heat);
                 break;
             case Part.SettingsButton:
-                if (isHeld)
-                    Fill(context, _palette.SpecialKey, r, 10);
-                DrawIcon(context, Icon.Settings, r.Center, 24, _palette.Muted);
+                Fill(context, WithAlpha(_palette.SpecialKey, heat), r, 10);
+                DrawIcon(context, Icon.Settings, r.Center, 24 * swell, _palette.Muted);
                 break;
             case Part.SwapButton:
-                var isArmed = _swapArmedUntil is not null;
-                if (isArmed || isHeld)
-                    Fill(context, isArmed ? _palette.Accent : _palette.SpecialKey, r, 10);
+                Fill(context, WithAlpha(_palette.Accent, heat), r, 10);
                 // The arrows point the way the sections will go.
                 using (context.PushTransform(Matrix.CreateRotation(Canvas.Height > Canvas.Width ? Math.PI / 2 : 0)))
-                    DrawIcon(context, Icon.Swap, r.Center, 26, isArmed ? _palette.OnAccent : _palette.Muted);
+                    DrawIcon(context, Icon.Swap, r.Center, 26 * swell, Palette.Mix(_palette.Muted, _palette.OnAccent, heat));
                 break;
             case Part.Status:
                 DrawStatus(context, r);
@@ -803,20 +901,15 @@ public sealed partial class DeckControl : Control
         }
     }
 
-    private void DrawKey(DrawingContext context, KeyDef key, Rect r, bool isHeld)
+    private void DrawKey(DrawingContext context, KeyDef key, Rect r, double heat, double swell)
     {
         var latch = key.Kind == KeyKind.Modifier ? _modifiers[key.Pc] : null;
         var isLocked = latch?.State == LatchState.Locked;
         var isShift = latch?.Key == PcKey.Shift;
-        // Shift shows a single tap by its filled arrow, as on Gboard; the others have no arrow, so by a tint.
-        var back = isLocked ? _palette.Accent : key.IsSpecial ? _palette.SpecialKey : _palette.Key;
-        if (latch is { IsActive: true } && !isLocked && !isShift)
-            back = Palette.Mix(back, _palette.Accent, 0.45);
-        if (isHeld && latch is null)
-            back = Palette.Mix(back, _palette.Text, 0.22);
-        Fill(context, See(back, isHeld || latch is { IsActive: true } ? 0 : key.IsSpecial ? 0.45 : 0.32), r, 7);
+        Fill(context, Palette.Mix(See(key.IsSpecial ? _palette.SpecialKey : _palette.Key, key.IsSpecial ? 0.45 : 0.32), _palette.Accent, heat), r, 7);
 
-        var front = isLocked ? _palette.OnAccent : _palette.Text;
+        // In steps, so that the shapes of the text can be kept, and only once the key is more accent than not.
+        var front = Palette.Mix(_palette.Text, _palette.OnAccent, Math.Round(Math.Clamp((heat - 0.5) * 2.5, 0, 1) * 6) / 6);
         if (key.Kind == KeyKind.Space)
         {
             foreach (var (icon, side) in new[] { (Icon.Left, -1), (Icon.Right, 1) })
@@ -825,7 +918,7 @@ public sealed partial class DeckControl : Control
         }
         if (key.Icon != Icon.None)
         {
-            DrawIcon(context, isShift && latch!.IsActive ? Icon.ShiftFilled : key.Icon, r.Center, Math.Min(22, r.Height * 0.55), front);
+            DrawIcon(context, isShift && latch!.IsActive ? Icon.ShiftFilled : key.Icon, r.Center, Math.Min(22, r.Height * 0.55) * swell, front);
             if (isShift && isLocked)
                 context.FillRectangle(Brush(front), new Rect(r.Center.X - 6, r.Center.Y + Math.Min(13, r.Height * 0.34), 12, 2));
             return;
@@ -838,14 +931,14 @@ public sealed partial class DeckControl : Control
             Write(context, key.Alternates[0], r.TopRight + new Vector(-7, 8), 10, _palette.Muted, 14);
     }
 
-    private void DrawScrollBar(DrawingContext context, Rect r, bool isHeld)
+    private void DrawScrollBar(DrawingContext context, Rect r, double heat)
     {
         if (IsLying(r))
         {
             // The same bar on its side, its top to the left.
             var upright = new Rect(-r.Height / 2, -r.Width / 2, r.Height, r.Width);
             using (context.PushTransform(Matrix.CreateRotation(-Math.PI / 2) * Matrix.CreateTranslation(r.Center.X, r.Center.Y)))
-                DrawScrollBar(context, upright, isHeld);
+                DrawScrollBar(context, upright, heat);
             return;
         }
         Fill(context, See(_palette.SpecialKey, 0.5), r, 14);
@@ -863,7 +956,7 @@ public sealed partial class DeckControl : Control
                     Fill(context, WithAlpha(_palette.Muted, 0.45 * (1 - fromMiddle * fromMiddle)), new Rect(r.Center.X - 11, y - 1.5, 22, 3), 1.5);
             }
         }
-        Fill(context, isHeld ? _palette.Accent : Palette.Mix(_palette.SpecialKey, _palette.Text, 0.6), dot, DotWidth / 2);
+        Fill(context, Palette.Mix(Palette.Mix(_palette.SpecialKey, _palette.Text, 0.6), _palette.Accent, heat), dot, DotWidth / 2);
     }
 
     /// <summary>All of one rectangle but an upright pill in it.</summary>
@@ -897,14 +990,13 @@ public sealed partial class DeckControl : Control
             context.DrawEllipse(Brush(_status.IsConnected ? Color.Parse("#3DB56C") : WithAlpha(_palette.Muted, 0.5)), null, new Point(left - 4, r.Center.Y), 4, 4);
     }
 
-    private void DrawClear(DrawingContext context, Rect r, bool isHeld)
+    private void DrawClear(DrawingContext context, Rect r, double heat, double swell)
     {
         var isArmed = _clearArmedUntil is not null;
-        Fill(context, isArmed ? _palette.Accent : isHeld ? _palette.SpecialKey : See(_palette.Pad, 0.5), r, 8);
+        Fill(context, Palette.Mix(See(_palette.Pad, 0.5), _palette.Accent, heat), r, 8);
         // The new icon pops in whenever it changes.
-        var t = Math.Clamp((Now - _clearAt) / PopMs, 0, 1);
-        var pop = t >= 1 ? 1 : 1 + 2.9 * Math.Pow(t - 1, 3) + 1.9 * Math.Pow(t - 1, 2);
-        var color = isArmed ? _palette.OnAccent : WithAlpha(_palette.Muted, HasTyped ? 1 : 0.4);
+        var pop = Ease.OutBack(Math.Clamp((Now - _clearAt) / PopMs, 0, 1)) * swell;
+        var color = Palette.Mix(WithAlpha(_palette.Muted, HasTyped ? 1 : 0.4), _palette.OnAccent, heat);
         DrawIcon(context, isArmed ? Icon.Check : Icon.Trash, r.Center, Math.Max(1, 21 * pop), color);
     }
 
@@ -914,19 +1006,28 @@ public sealed partial class DeckControl : Control
         var width = Math.Max(key.Width + 10, 40);
         var x = Math.Clamp(key.Center.X - width / 2, 2, Math.Max(2, Canvas.Width - width - 2));
         var bubble = new Rect(x, Math.Max(2, key.Y - 56), width, 52);
+        using var pop = Pop(context, touch, new Point(key.Center.X, bubble.Bottom));
         Bubble(context, bubble);
         Write(context, Cased(touch.Key!.Label), bubble.Center, 28, _palette.Text, width);
+    }
+
+    /// <summary>Grows a bubble out of its key.</summary>
+    private DrawingContext.PushedState Pop(DrawingContext context, Touch touch, Point from)
+    {
+        var scale = 0.5 + 0.5 * Ease.OutBack(Math.Clamp((Now - touch.PoppedAt) / BubbleMs, 0, 1));
+        return context.PushTransform(Matrix.CreateTranslation(-from.X, -from.Y) * Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(from.X, from.Y));
     }
 
     private void DrawChoices(DrawingContext context, Touch touch)
     {
         var cells = ChoiceCells(touch);
+        using var pop = Pop(context, touch, new Point(touch.On.Place.Bounds.Center.X, cells[0].Bottom));
         Bubble(context, cells.Aggregate((a, b) => a.Union(b)).Inflate(4));
+        var step = cells.Length > 1 ? cells[1].X - cells[0].X : 0;
+        Fill(context, _palette.Accent, cells[0].Translate(new Vector(step * touch.Mark, 0)), 8);
         for (var i = 0; i < cells.Length; i++)
         {
             var isChosen = i == touch.Choice;
-            if (isChosen)
-                Fill(context, _palette.Accent, cells[i], 8);
             Write(context, Cased(touch.Key!.Alternates[i]), cells[i].Center, 22, isChosen ? _palette.OnAccent : _palette.Text, ChoiceWidth);
         }
     }
@@ -972,7 +1073,7 @@ public sealed partial class DeckControl : Control
             (made.MaxTextWidth, made.MaxLineCount, made.Trimming) = (maxWidth, 1, TextTrimming.CharacterEllipsis);
             return made;
         }
-        if (_texts.Count > 600)
+        if (_texts.Count > 1500)
             _texts.Clear(); // a change of palette passes through many colors
         return _texts[(text, size, color)] = made;
     }

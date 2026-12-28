@@ -7,7 +7,7 @@ namespace Temoto.Host;
 /// <summary>Pictures of the PC's screen around the mouse, for one phone. Not safe to use from two threads at once.</summary>
 public interface IScreenView : IDisposable
 {
-    /// <summary>What's there now; null if it's the same as last time, and without an image if Windows won't show it.</summary>
+    /// <summary>What's there now; null if it's the same as last time and in the same place, and without an image if Windows won't show it.</summary>
     Message.View? Next(int width, int height);
 }
 
@@ -18,7 +18,7 @@ public interface IScreenView : IDisposable
 public sealed partial class ScreenView : IScreenView
 {
     /// <summary>The longest side of a picture; a bigger area is scaled down to it.</summary>
-    public const int LongestSide = 720;
+    public const int LongestSide = 900;
 
     private const uint SourceCopy = 0xCC0020;
     private const int CursorShowing = 1, DrawNormal = 3;
@@ -27,6 +27,7 @@ public sealed partial class ScreenView : IScreenView
     private unsafe void* _pixels;
     private (int Width, int Height) _size;
     private byte[] _last = [];
+    private (int, int) _lastMouse;
 
     public unsafe Message.View? Next(int width, int height)
     {
@@ -39,12 +40,14 @@ public sealed partial class ScreenView : IScreenView
             _last = [];
             return new Message.View((ushort)width, (ushort)height, []);
         }
-        if (pixels.SequenceEqual(_last))
+        var mouse = (cursor.X, cursor.Y);
+        if (mouse == _lastMouse && pixels.SequenceEqual(_last))
             return null;
+        _lastMouse = mouse;
         if (_last.Length != pixels.Length)
             _last = new byte[pixels.Length];
         pixels.CopyTo(_last);
-        return new Message.View((ushort)width, (ushort)height, Encode(width, height));
+        return new Message.View((ushort)width, (ushort)height, Encode(width, height), mouse);
     }
 
     /// <summary>The mouse is always in the middle; past the screen's edge it's black.</summary>

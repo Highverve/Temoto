@@ -139,7 +139,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await Message.ReadAsync(tls, handshake.Token) is not Message.Hello hello)
                 return;
             var paired = settings.IsPaired(phone);
-            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, CanView: true), handshake.Token);
+            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, Viewing.Placed), handshake.Token);
             if (hello.Version != Discovery.ProtocolVersion)
                 return;
             if (paired || await PairAsync(tls, phone, hello.DeviceName))
@@ -190,7 +190,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await confirm is not Message.PairConfirm)
                 return false;
             settings.Add(new PairedPhone(phone, name, DateTimeOffset.Now));
-            await SendAsync(tls, new Message.PairResult(true, CanView: true), cancel.Token);
+            await SendAsync(tls, new Message.PairResult(true, Viewing.Placed), cancel.Token);
             return true;
         }
         finally
@@ -238,7 +238,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
                         await WriteAsync(new Message.Pong(ping.Stamp), silence.Token);
                         break;
                     case Message.Watch watch:
-                        viewer.Watch(new(Math.Min(watch.Width, (ushort)LargestView), Math.Min(watch.Height, (ushort)LargestView)));
+                        viewer.Watch(watch with { Width = Math.Min(watch.Width, (ushort)LargestView), Height = Math.Min(watch.Height, (ushort)LargestView) });
                         break;
                     case Message.Seen:
                         viewer.Seen();

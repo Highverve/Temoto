@@ -192,6 +192,10 @@
               <TextBlock Text="Animate the background" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.AnimateBackdrop}" />
             </Grid>
+            <StackPanel Spacing="8" IsVisible="{Binding SelectedBackdrop, Converter={x:Static c:Converters.HasBackdrop}}">
+              <TextBlock Text="{Binding Settings.Transparency, StringFormat='Transparency of keys and buttons: {0:P0}'}" />
+              <Slider Minimum="0" Maximum="1" Value="{Binding Settings.Transparency}" />
+            </StackPanel>
           </StackPanel>
 
           <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Layout}}">
@@ -251,6 +255,15 @@
               <TextBlock Text="Show the PC's screen on the pad" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.ShowView}" />
             </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Follow the mouse smoothly on the pad" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.SmoothView}" />
+            </Grid>
+            <StackPanel Spacing="8" IsVisible="{Binding Settings.SmoothView}">
+              <TextBlock Classes="note" Text="This needs a newer Temoto on the PC. Update it there, then start it again." IsVisible="{Binding IsPcTooOldToFollow}" />
+              <TextBlock Text="{Binding Settings.ViewSmoothness, StringFormat='Smoothness: {0:P0}'}" />
+              <Slider Minimum="0" Maximum="1" Value="{Binding Settings.ViewSmoothness}" />
+            </StackPanel>
             <Grid Classes="row" ColumnDefinitions="*,Auto">
               <TextBlock Text="Tap to click" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.TapToClick}" />

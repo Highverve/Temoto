@@ -48,6 +48,8 @@ internal sealed class Viewer(Func<IScreenView> open, Func<bool> isAllowed, Func<
                 await _room.WaitAsync(cancel);
                 var began = Stopwatch.GetTimestamp();
                 var view = isAllowed() ? (screen ??= open()).Next(want.Width, want.Height) : Message.View.TurnedOff;
+                if (!want.Placed && view?.Mouse is not null)
+                    view = view with { Mouse = null }; // an earlier phone, which would hang up
                 if (view is null || (view.Image.Length == 0 && wasEmpty))
                 {
                     _room.Release();

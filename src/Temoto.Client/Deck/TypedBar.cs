@@ -77,7 +77,7 @@ internal sealed class TypedBar(TypedLine line)
     /// <summary>Moves everything on; true while there's more to come.</summary>
     public bool Tick(long now)
     {
-        var step = 1 - Math.Exp(-Math.Clamp(now - _last, 0, 32) / SlideMs);
+        var step = Ease.Toward(Math.Clamp(now - _last, 0, 32), SlideMs);
         _last = now;
         var isMoving = false;
         foreach (var glyph in _glyphs)
@@ -137,12 +137,12 @@ internal sealed class TypedBar(TypedLine line)
         foreach (var glyph in _glyphs)
         {
             var t = Math.Clamp((now - glyph.Born) / InMs, 0, 1);
-            DrawGlyph(glyph, 1 - _dim * 0.6, OutBack(t), (1 - t) * (1 - t) * 12, 0);
+            DrawGlyph(glyph, 1 - _dim * 0.6, Ease.OutBack(t), (1 - t) * (1 - t) * 12, 0);
         }
         foreach (var glyph in _leaving)
         {
             var t = Math.Clamp((now - glyph.Gone) / OutMs, 0, 1);
-            DrawGlyph(glyph, 1 - t, Math.Max(0, 1 - InBack(t)), t * t * 16, t * 0.5);
+            DrawGlyph(glyph, 1 - t, Math.Max(0, 1 - Ease.InBack(t)), t * t * 16, t * 0.5);
         }
 
         // It jumps with each key, then flashes.
@@ -174,7 +174,7 @@ internal sealed class TypedBar(TypedLine line)
     private double DrawChip(DrawingContext context, Rect r, Palette palette, long now)
     {
         var t = Math.Clamp((now - _chipAt) / ChipMs, 0, 1);
-        var scale = _hasChip ? OutBack(t) : 1 - t;
+        var scale = _hasChip ? Ease.OutBack(t) : 1 - t;
         if (scale <= 0.02 || _chip.Length == 0)
             return 0;
         var name = Shape(_chip, 13, palette.Accent);
@@ -200,10 +200,6 @@ internal sealed class TypedBar(TypedLine line)
 
     private bool IsBlinkFading(long now) =>
         _glyphs.Count > 0 && now - _editAt is >= BlinkFrom and < BlinkUntil && (now - _editAt - BlinkFrom) % BlinkHalf < BlinkFade + 20;
-
-    // Past the full size, then back to it.
-    private static double OutBack(double t) => t >= 1 ? 1 : 1 + 2.9 * Math.Pow(t - 1, 3) + 1.9 * Math.Pow(t - 1, 2);
-    private static double InBack(double t) => 2.9 * t * t * t - 1.9 * t * t;
 
     // In steps, so that shapes can be kept.
     private static Color Faded(Color color, double alpha) => new((byte)(color.A * Math.Round(Math.Clamp(alpha, 0, 1) * 16) / 16), color.R, color.G, color.B);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
 using Temoto.Client.Theme;
@@ -10,7 +11,8 @@ namespace Temoto.Client.Deck;
 
 /// <summary>
 /// The moving picture behind the deck, in the theme's colors. A control of its own, so its frames don't make
-/// the deck draw again.
+/// the deck draw again. Whatever is soft is drawn small and stretched: the deck's own frames have this under them,
+/// and a phone would otherwise paint it all anew, at full size, for each.
 /// </summary>
 public sealed class Backdrop : Control
 {
@@ -30,7 +32,7 @@ public sealed class Backdrop : Control
 
     public Backdrop(Palette palette)
     {
-        _scene = new(palette, 0);
+        _scene = new(Seen(palette), 0);
         ClipToBounds = true;
         IsHitTestVisible = false;
         _frames.Tick += (_, _) => Frame();
@@ -47,7 +49,10 @@ public sealed class Backdrop : Control
         }
     }
 
-    public void SetPalette(Palette palette) => Show(_scene with { Palette = palette });
+    public void SetPalette(Palette palette) => Show(_scene with { Palette = Seen(palette) });
+
+    /// <summary>What the deck lets through makes no difference here, so it mustn't start a fade.</summary>
+    private static Palette Seen(Palette palette) => palette with { Glass = 0 };
 
     public int Angle { set => Show(_scene with { Angle = value }); }
 
@@ -72,7 +77,12 @@ public sealed class Backdrop : Control
     {
         var now = _clock.ElapsedMilliseconds;
         if (IsRunning)
-            _seconds += Math.Min(now - _lastFrame, 100) / 1000.0;
+        {
+            var passed = Math.Min(now - _lastFrame, 100) / 1000.0;
+            _seconds += passed;
+            foreach (var snake in Snakes)
+                snake.Advance(passed);
+        }
         _lastFrame = now;
         if (!IsFading)
         {
@@ -82,8 +92,26 @@ public sealed class Backdrop : Control
         InvalidateVisual();
     }
 
+    private const double SoftScale = 0.6, GlowScale = 0.2;
+    private readonly List<Bitmap> _small = [];
+
+    /// <summary>Draws by way of a picture with this many pixels to a DIP.</summary>
+    private void Soften(DrawingContext context, Size size, double scale, Action<DrawingContext> draw)
+    {
+        // A new one each time: the last may still be on its way to the screen, which keeps it for as long as it needs.
+        var small = new RenderTargetBitmap(new PixelSize((int)Math.Ceiling(size.Width * scale), (int)Math.Ceiling(size.Height * scale)));
+        using (var into = small.CreateDrawingContext())
+        using (into.PushTransform(Matrix.CreateScale(small.Size.Width / size.Width, small.Size.Height / size.Height)))
+            draw(into);
+        _small.Add(small);
+        using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.LowQuality }))
+            context.DrawImage(small, new Rect(size));
+    }
+
     public override void Render(DrawingContext context)
     {
+        _small.ForEach(b => b.Dispose());
+        _small.Clear();
         if (_before is { } before)
             Draw(context, before);
         using (context.PushOpacity(_before is null ? 1 : Math.Clamp((_clock.ElapsedMilliseconds - _sceneAt) / FadeMs, 0, 1)))
@@ -100,17 +128,34 @@ public sealed class Backdrop : Control
         {
             switch (scene.Palette.Backdrop)
             {
+                case BackdropKind.Gradient:
+                    Soften(context, size, GlowScale, c => DrawGradient(c, size, scene.Palette));
+                    break;
                 case BackdropKind.Bokeh:
-                    DrawBokeh(context, size, scene.Palette);
+                    Soften(context, size, SoftScale, c => DrawBokeh(c, size, scene.Palette));
                     break;
                 case BackdropKind.Aurora:
-                    DrawAurora(context, size, scene.Palette);
+                    Soften(context, size, SoftScale, c => DrawAurora(c, size, scene.Palette));
                     break;
                 case BackdropKind.Temoto:
                     DrawTemoto(context, size, scene.Palette);
                     break;
             }
         }
+    }
+
+    // ---- Gradient: the accent and its neighbors, turning slowly ----
+
+    private void DrawGradient(DrawingContext context, Size size, Palette palette)
+    {
+        var angle = _seconds * 0.07;
+        var reach = new Vector(Math.Cos(angle) * size.Width, Math.Sin(angle) * size.Height) * 0.62;
+        var middle = new Point(size.Width / 2, size.Height / 2);
+        var drift = 0.5 + 0.12 * Math.Sin(_seconds * 0.19);
+        Color Tint(double degrees, double much) => Palette.Mix(palette.Background, Shifted(palette, degrees), much);
+        context.FillRectangle(new ImmutableLinearGradientBrush(
+            [new(0, Tint(-38, 0.62)), new(drift, Tint(0, 0.24)), new(1, Tint(44, 0.55))],
+            startPoint: new RelativePoint(middle - reach, RelativeUnit.Absolute), endPoint: new RelativePoint(middle + reach, RelativeUnit.Absolute)), new Rect(size));
     }
 
     // ---- Bokeh: lights out of focus, drifting up ----
@@ -120,10 +165,10 @@ public sealed class Backdrop : Control
         var scale = Math.Sqrt(size.Width * size.Height) / 600;
         Glow(context, new Point(size.Width * 0.2, size.Height * 0.85), size.Width * 0.7, size.Height * 0.5, Shifted(palette, -25), 0.22);
         Glow(context, new Point(size.Width * 0.85, size.Height * 0.15), size.Width * 0.6, size.Height * 0.45, Shifted(palette, 30), 0.18);
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 44; i++)
         {
             var depth = Chance(i, 1); // 0 far and small, 1 near and large
-            var radius = (16 + 58 * depth) * scale;
+            var radius = (5 + 21 * depth * depth) * scale;
             var course = Chance(i, 2) + _seconds * (0.006 + 0.010 * depth);
             var y = size.Height + radius - (course - Math.Floor(course)) * (size.Height + 2 * radius);
             var x = size.Width * Chance(i, 3 + (int)Math.Floor(course) * 7) + Math.Sin(_seconds * 0.22 + i * 1.7) * 26 * scale;
@@ -133,93 +178,114 @@ public sealed class Backdrop : Control
         }
     }
 
-    // ---- Aurora: curtains of light along slow waves, under a few stars ----
+    // ---- Aurora: three tall ribbons over each other, waving. A few big shapes, as many small ones are slow on a phone ----
 
     private void DrawAurora(DrawingContext context, Size size, Palette palette)
     {
-        if (palette.IsDark)
+        const int ribbons = 3, steps = 20;
+        var waves = Math.Clamp(size.Width / size.Height * 9, 5, 12);
+        // On its side there's less room to swing in.
+        var swing = Math.Min(size.Height, size.Width * 1.5) * 0.085;
+        var tall = size.Height * 0.52;
+        for (var ribbon = 0; ribbon < ribbons; ribbon++)
         {
-            for (var i = 0; i < 46; i++)
+            var color = Shifted(palette, ribbon switch { 0 => 105, 1 => 0, _ => 45 });
+            var pace = _seconds * (0.24 + 0.06 * ribbon) * (ribbon == 1 ? -1 : 1);
+            var top = size.Height * (-0.04 + 0.27 * ribbon);
+            Point Edge(int i, double from, double shift)
             {
-                var twinkle = 0.25 + 0.55 * Math.Pow(0.5 + 0.5 * Math.Sin(_seconds * (0.6 + Chance(i, 1)) + i * 3), 2);
-                var radius = 0.6 + 0.8 * Chance(i, 2);
-                context.DrawEllipse(new ImmutableSolidColorBrush(Colors.White, twinkle), null,
-                    new Point(size.Width * Chance(i, 3), size.Height * Chance(i, 4)), radius, radius);
+                var along = i / (double)steps;
+                return new Point(size.Width * along, from + swing * (Math.Sin(along * waves + pace + shift) + 0.45 * Math.Sin(along * waves * 1.8 - pace * 1.3 + shift * 2)));
             }
-        }
-        const int rays = 9;
-        for (var band = 0; band < 3; band++)
-        {
-            var color = Shifted(palette, band switch { 0 => 0, 1 => 28, _ => 62 });
-            var pace = _seconds * (0.16 + 0.05 * band);
-            for (var i = 0; i < rays; i++)
+            var geometry = new StreamGeometry();
+            using (var pen = geometry.Open())
             {
-                var along = i / (rays - 1.0);
-                var wave = Math.Sin(along * 4.2 + pace + band * 2.1) * 0.10 + Math.Sin(along * 7.7 - pace * 1.6 + band) * 0.045;
-                var shimmer = 0.5 + 0.5 * Math.Sin(along * 9 + _seconds * 0.55 + band * 1.9) * Math.Sin(_seconds * 0.23 + i + band);
-                var center = new Point(size.Width * (along * 1.2 - 0.1 + 0.03 * Math.Sin(pace * 1.3 + i)), size.Height * (0.24 + 0.27 * band + wave));
-                Glow(context, center, size.Width * 0.17, size.Height * (0.17 + 0.10 * shimmer), color, 0.20 + 0.34 * shimmer);
+                pen.BeginFigure(Edge(0, top, ribbon * 2.1), isFilled: true);
+                Curve(pen, i => Edge(i, top, ribbon * 2.1));
+                pen.LineTo(Edge(steps, top + tall, ribbon * 2.1 + 1.7));
+                Curve(pen, i => Edge(steps - i, top + tall, ribbon * 2.1 + 1.7));
+                pen.EndFigure(isClosed: true);
+            }
+            // Faint at its upper edge, fullest low down, then quickly gone.
+            Color Light(double alpha) => new((byte)(255 * alpha), color.R, color.G, color.B);
+            var most = palette.IsDark ? 0.55 : 0.6;
+            context.DrawGeometry(new ImmutableLinearGradientBrush([new(0, Light(most * 0.2)), new(0.78, Light(most)), new(1, Light(0))],
+                startPoint: new RelativePoint(0, top - swing, RelativeUnit.Absolute), endPoint: new RelativePoint(0, top + tall + swing, RelativeUnit.Absolute)), null, geometry);
+        }
+
+        // Smooth through the points, by curves from the middle of one stretch to the next.
+        static void Curve(StreamGeometryContext pen, Func<int, Point> at)
+        {
+            for (var i = 1; i < steps; i++)
+            {
+                var (here, next) = (at(i), at(i + 1));
+                pen.QuadraticBezierTo(here, i == steps - 1 ? next : new Point((here.X + next.X) / 2, (here.Y + next.Y) / 2));
             }
         }
     }
 
-    // ---- Temoto: the icon's ring and dot, many and small, rising slowly ----
+    // ---- Temoto: three of the icon's strokes, snaking about and out of each other's way; whenever one closes into the icon's box, the dot pops up inside ----
+
+    private const double DotInMs = 420, DotOutMs = 260;
+    private const int Stretches = 56;
+    /// <summary>One for each way up, as they have different grids.</summary>
+    private readonly Dictionary<Size, Snake[]> _snakes = [];
+    internal IEnumerable<Snake> Snakes => _snakes.Values.SelectMany(s => s);
 
     private void DrawTemoto(DrawingContext context, Size size, Palette palette)
     {
-        Glow(context, new Point(size.Width * 0.25, size.Height), size.Width * 0.8, size.Height * 0.45, Shifted(palette, 0), 0.16);
-        Glow(context, new Point(size.Width * (0.7 + 0.15 * Math.Sin(_seconds * 0.08)), size.Height * 0.1), size.Width * 0.7, size.Height * 0.4, Shifted(palette, 25), 0.10);
-        var scale = Math.Sqrt(size.Width * size.Height) / 600;
-        const int count = 34;
-        for (var i = 0; i < count; i++)
+        Soften(context, size, GlowScale, c =>
         {
-            var depth = Chance(i, 1); // 0 far, small and slow; 1 near
-            var half = (8 + 15 * depth) * scale;
-            var course = Chance(i, 2) + _seconds * (0.008 + 0.014 * depth);
-            var turn = (int)Math.Floor(course);
-            var y = size.Height + 2 * half - (course - turn) * (size.Height + 4 * half);
-            // Each has a lane of its own, so they don't bunch up, and sways within it.
-            var lane = (i * 0.618 + turn * 0.37) % 1;
-            var x = size.Width * lane + Math.Sin(_seconds * 0.35 + i * 1.7) * 12 * scale;
-            var tilt = Math.Sin(_seconds * 0.28 + i * 2.3) * 0.22;
-            var alpha = 0.22 + 0.38 * depth;
-            using (context.PushTransform(Matrix.CreateScale(half / 29, half / 29) * Matrix.CreateRotation(tilt) * Matrix.CreateTranslation(x, y)))
-            {
-                context.DrawGeometry(new ImmutableSolidColorBrush(Palette.Mix(palette.Muted, palette.Accent, 0.25), alpha), null, Ring);
-                context.DrawRectangle(new ImmutableSolidColorBrush(palette.Accent, Math.Min(1, alpha * 1.5)), null, new Rect(-5.5, -13.5, 11, 27), 5.5, 5.5);
-            }
+            Glow(c, new Point(size.Width * 0.25, size.Height), size.Width * 0.8, size.Height * 0.45, Shifted(palette, 0), 0.16);
+            Glow(c, new Point(size.Width * (0.7 + 0.15 * Math.Sin(_seconds * 0.08)), size.Height * 0.1), size.Width * 0.7, size.Height * 0.4, Shifted(palette, 25), 0.10);
+        });
+        if (!_snakes.TryGetValue(size, out var snakes))
+        {
+            if (_snakes.Count > 2)
+                _snakes.Clear(); // a window being resized
+            _snakes[size] = snakes = Snake.Several(3, size, Math.Sqrt(size.Width * size.Height) * 0.145, Environment.TickCount);
         }
+        foreach (var snake in snakes)
+            DrawSnake(context, snake, palette);
     }
 
-    /// <summary>The icon's brushed ring, 29 from its middle: thick where the brush landed, thinning as it goes round. The same as in design/icons/make-icons.py.</summary>
-    private static readonly StreamGeometry Ring = MakeRing();
-
-    private static StreamGeometry MakeRing()
+    private static void DrawSnake(DrawingContext context, Snake snake, Palette palette)
     {
-        const double from = -62 * Math.PI / 180, sweep = 322 * Math.PI / 180, power = 4.6, radius = 29;
-        const int steps = 60;
-        var inner = new Point[steps + 1];
+        var unit = snake.Side / 58; // the icon's ring is 58 across
+        context.DrawGeometry(new ImmutableSolidColorBrush(Palette.Mix(palette.Muted, palette.Text, 0.7), 0.8), null, Stroke(snake, unit));
+
+        var (isBox, seconds, middle) = snake.Box;
+        var t = Math.Clamp(seconds * 1000 / (isBox ? DotInMs : DotOutMs), 0, 1);
+        var scale = unit * (isBox ? Ease.OutBack(t) : Math.Max(0, 1 - Ease.InBack(t)));
+        if (scale <= 0.01)
+            return;
+        using (context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(middle.X, middle.Y)))
+            context.DrawRectangle(new ImmutableSolidColorBrush(palette.Accent), null, new Rect(-5.5, -13.5, 11, 27), 5.5, 5.5);
+    }
+
+    /// <summary>As wide along its length as the icon's brushed ring: thick where the brush landed, thinning toward the tail. The same as in design/icons/make-icons.py.</summary>
+    private static StreamGeometry Stroke(Snake snake, double unit)
+    {
+        var inner = new Point[Stretches + 1];
         Point start = default;
         var geometry = new StreamGeometry();
         using var pen = geometry.Open();
-        for (var i = 0; i <= steps; i++)
+        for (var i = 0; i <= Stretches; i++)
         {
-            var t = i / (double)steps;
-            var angle = from - sweep * t;
-            var width = 11 - 8.5 * Math.Pow(t, 1.3) + 2 * Math.Sin(2 * Math.PI * t) * (1 - t);
-            var (cos, sin) = (Math.Cos(angle), Math.Sin(angle));
-            var ring = radius / Math.Pow(Math.Pow(Math.Abs(cos), power) + Math.Pow(Math.Abs(sin), power), 1 / power);
-            var outer = new Point(cos * (ring + width / 2), sin * (ring + width / 2));
-            inner[i] = new Point(cos * (ring - width / 2), sin * (ring - width / 2));
+            var t = i / (double)Stretches;
+            var width = (11 - 8.5 * Math.Pow(t, 1.3) + 2 * Math.Sin(2 * Math.PI * t) * (1 - t)) * unit;
+            var (at, way) = snake.Along(t);
+            var side = new Vector(-way.Y, way.X) * (width / 2);
+            inner[i] = at - side;
             if (i == 0)
-                pen.BeginFigure(start = outer, isFilled: true);
+                pen.BeginFigure(start = at + side, isFilled: true);
             else
-                pen.LineTo(outer);
+                pen.LineTo(at + side);
         }
-        for (var i = steps; i >= 0; i--)
+        for (var i = Stretches; i >= 0; i--)
             pen.LineTo(inner[i]);
         var cap = ((Vector)(start - inner[0])).Length / 2;
-        pen.ArcTo(start, new Size(cap, cap), 0, false, SweepDirection.CounterClockwise);
+        pen.ArcTo(start, new Size(cap, cap), 0, false, SweepDirection.Clockwise);
         pen.EndFigure(isClosed: true);
         return geometry;
     }

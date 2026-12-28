@@ -83,13 +83,16 @@ public sealed class LinkTests : IDisposable
         _link.Viewed += view => { lock (views) views.Add(view); };
         int Count() { lock (views) return views.Count; }
         await PairAsync();
-        Assert.True(_link.Status.CanView);
+        Assert.Equal(Viewing.Placed, _link.Status.Viewing);
         await Task.Delay(100);
         Assert.Equal((0, 0), (Count(), FakeScreen.Open));
 
         _link.Send(new Message.Watch(300, 60000));
         await Until(() => Count() >= 6, "pictures, more than go ahead without an answer");
         Assert.Equal((300, 4096), (views[0].Width, views[0].Height));
+        Assert.Null(views[0].Mouse); // an earlier phone hangs up on that
+        _link.Send(new Message.Watch(300, 200, Placed: true));
+        await Until(() => { lock (views) return views[^1].Mouse == (-5, 7); }, "where the mouse is");
         _link.Send(new Message.Text("x")); // and input goes on meanwhile
         await Until(() => _injector.Log.Length == 1, "the input");
 

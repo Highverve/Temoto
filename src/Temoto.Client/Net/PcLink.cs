@@ -10,8 +10,8 @@ namespace Temoto.Client.Net;
 
 public enum LinkState { Idle, Connecting, ConfirmCode, WaitingForPc, Connected, Retrying }
 
-/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure, <paramref name="CanView"/> if the connected PC can show its screen.</summary>
-public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null, bool CanView = false);
+/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure, <paramref name="Viewing"/> for whether the connected PC can show its screen.</summary>
+public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null, Viewing Viewing = Viewing.None);
 
 /// <summary>
 /// The connection to a PC: keeps one up to the chosen PC, finding it again if its address changed.
@@ -181,17 +181,17 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         var known = settings.KnownPcs.Any(p => p.Fingerprint == pc);
         if (welcome.Paired && !known)
             throw new LinkException($"{welcome.PcName} still has this phone from an earlier pairing. Remove it in Temoto on the PC, then try again.");
-        var canView = welcome.CanView;
+        var viewing = welcome.Viewing;
         if (!welcome.Paired)
-            canView = await PairAsync(tls, pc, welcome.PcName, cancel);
+            viewing = await PairAsync(tls, pc, welcome.PcName, cancel);
         Remember(new KnownPc(pc, welcome.PcName, host, port), cancel);
 
-        await ControlAsync(tls, welcome.PcName, canView, cancel);
+        await ControlAsync(tls, welcome.PcName, viewing, cancel);
         return true;
     }
 
     /// <summary>Pairs, or throws; true if the PC can show its screen.</summary>
-    private async Task<bool> PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
+    private async Task<Viewing> PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(PairingTimeout);
@@ -214,7 +214,7 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
             await tls.WriteAsync(new Message.PairConfirm().Encode(), timeout.Token);
             if (await result is not Message.PairResult { Accepted: true } paired)
                 throw new LinkException($"{pcName} didn't pair.");
-            return paired.CanView;
+            return paired.Viewing;
         }
         catch (Exception e) when (!cancel.IsCancellationRequested && (e is OperationCanceledException || IsNetwork(e)))
         {
@@ -222,12 +222,12 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         }
     }
 
-    private async Task ControlAsync(SslStream tls, string pcName, bool canView, CancellationToken cancel)
+    private async Task ControlAsync(SslStream tls, string pcName, Viewing viewing, CancellationToken cancel)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var outgoing = Channel.CreateUnbounded<Message>(new() { SingleReader = true });
         _outgoing = outgoing;
-        Report(new(LinkState.Connected, pcName, CanView: canView), cancel);
+        Report(new(LinkState.Connected, pcName, Viewing: viewing), cancel);
         try
         {
             var ends = await Task.WhenAny(WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, outgoing.Writer, stop.Token), PingAsync(outgoing.Writer, stop.Token));

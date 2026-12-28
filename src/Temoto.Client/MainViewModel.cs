@@ -163,8 +163,11 @@ public sealed partial class MainViewModel : ObservableObject
     public bool CanConfirmCode => Status.State == LinkState.ConfirmCode;
     public string PairingText => CanConfirmCode ? $"Does {Status.PcName} show this same code?" : $"Now choose Codes match on {Status.PcName}.";
 
-    /// <summary>The connected PC's version can show its screen.</summary>
-    public bool CanView => Status.CanView;
+    /// <summary>How the connected PC's version can show its screen.</summary>
+    public Viewing Viewing => Status.Viewing;
+
+    /// <summary>The connected PC's version doesn't say where its mouse is, so the view can't follow it.</summary>
+    public bool IsPcTooOldToFollow => IsConnected && Viewing != Viewing.Placed;
 
     public string StatusText => Status.State switch
     {
@@ -231,7 +234,7 @@ public sealed partial class MainViewModel : ObservableObject
     {
         var wasConnected = Pcs.Any(p => p.IsConnected);
         RefreshPcs();
-        foreach (var name in new[] { nameof(Status), nameof(IsConnected), nameof(IsPairing), nameof(CanConfirmCode), nameof(PairingText), nameof(StatusText) })
+        foreach (var name in new[] { nameof(Status), nameof(IsConnected), nameof(IsPairing), nameof(CanConfirmCode), nameof(PairingText), nameof(StatusText), nameof(IsPcTooOldToFollow) })
             OnPropertyChanged(name);
         // Only for a connection asked for here: one coming back by itself mustn't close the page under the finger.
         if (IsConnected && !wasConnected && _closeOnceConnected)

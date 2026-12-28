@@ -31,6 +31,8 @@ public sealed class App : Application
             var view = _view = new MainView(new MainViewModel(_store.Current, _link, platform.RecentStops), platform, _link.Send);
             _link.Viewed += view.ShowView;
             _link.Pointed += view.ShowPointer;
+            _link.AppsChanged += view.ShowApps;
+            _link.ClipsChanged += view.ShowClips;
             switch (ApplicationLifetime)
             {
                 case IClassicDesktopStyleApplicationLifetime desktop:

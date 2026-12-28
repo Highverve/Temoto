@@ -2,7 +2,7 @@ using Avalonia.Media;
 
 namespace Temoto.Client.Deck;
 
-public enum Icon { None, Left, Up, Down, Right, Shift, ShiftFilled, Backspace, Enter, Settings, Swap, Eye, Minus, Plus, Mouse, MouseLeft, MouseMiddle, MouseRight, Trash, Check, Chevron, Computer, Palette, Layout, Keyboard, Info, Close, Highlighter }
+public enum Icon { None, Clipboard, Left, Up, Down, Right, Shift, ShiftFilled, Backspace, Enter, Settings, Swap, Eye, Minus, Plus, Mouse, MouseLeft, MouseMiddle, MouseRight, Trash, Check, Chevron, Computer, Palette, Layout, Keyboard, Info, Close, Highlighter, Profiles, Grip, More, Apps, Pad, Wheel }
 
 /// <summary>Icons on a 24 by 24 grid (Google's Material Icons, Apache 2.0; shift and the mouse are drawn here).</summary>
 public static class Icons
@@ -15,6 +15,13 @@ public static class Icons
         [Icon.Right] = Geometry.Parse("M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"),
         [Icon.Shift] = Geometry.Parse("F0 M12 3L3 13H8V20H16V13H21Z M12 5.7L16.6 11.2H14.2V18.2H9.8V11.2H7.4Z"),
         [Icon.ShiftFilled] = Geometry.Parse("M12 3L3 13H8V20H16V13H21Z"),
+        [Icon.Profiles] = Geometry.Parse("M7 19h10V4H7v15z M2 17h4V6H2v11z M18 6v11h4V6h-4z"),
+        [Icon.Apps] = Geometry.Parse("M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"),
+        [Icon.Clipboard] = Geometry.Parse("F0 M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z M12 2c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1z M19 20H5V4h2v3h10V4h2v16z"),
+        [Icon.Pad] = Geometry.Parse("F0 M3 4H21V20H3Z M5 6V18H19V6Z M11.2 8.5H12.8V11.2H15.5V12.8H12.8V15.5H11.2V12.8H8.5V11.2H11.2Z"),
+        [Icon.Wheel] = Geometry.Parse("F0 M12 2C9.8 2 8 3.8 8 6V18C8 20.2 9.8 22 12 22C14.2 22 16 20.2 16 18V6C16 3.8 14.2 2 12 2Z M12 3.6C13.4 3.6 14.4 4.7 14.4 6V18C14.4 19.3 13.4 20.4 12 20.4C10.6 20.4 9.6 19.3 9.6 18V6C9.6 4.7 10.6 3.6 12 3.6Z M11 9H13V15H11Z"),
+        [Icon.Grip] = Geometry.Parse("M4 7h16v2H4z M4 11h16v2H4z M4 15h16v2H4z"),
+        [Icon.More] = Geometry.Parse("M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"),
         [Icon.Close] = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
         [Icon.Highlighter] = Geometry.Parse("M2 4H9V6H6.6V18H9V20H2V18H4.4V6H2Z M10 8H22V16H10Z"),
         [Icon.Backspace] = Geometry.Parse("F0 M22 3H7c-.69 0-1.23.35-1.59.88L0 12l5.41 8.11c.36.53.9.89 1.59.89h15c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H7.07L2.4 12l4.66-7H22v14zm-11.59-2L14 13.41 17.59 17 19 15.59 15.41 12 19 8.41 17.59 7 14 10.59 10.41 7 9 8.41 12.59 12 9 15.59z"),

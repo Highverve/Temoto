@@ -9,7 +9,7 @@ using Temoto.Client;
 
 namespace Temoto.Droid;
 
-// Held in portrait: the app turns its own content, piece by piece (Temoto.Client/Deck/Turn.cs).
+// Held in portrait, but for typing in the settings: the app turns its own content, piece by piece (Temoto.Client/Deck/Turn.cs).
 [Activity(
     Label = "Temoto",
     Icon = "@mipmap/icon",
@@ -42,6 +42,12 @@ public sealed class MainActivity : AvaloniaMainActivity<App>
         base.OnResume();
         Device.Listen(true);
         App.Resumed();
+    }
+
+    public override void OnConfigurationChanged(Android.Content.Res.Configuration newConfig)
+    {
+        base.OnConfigurationChanged(newConfig);
+        Device.Update();
     }
 
     protected override void OnPause()

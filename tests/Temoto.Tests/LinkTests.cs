@@ -21,7 +21,7 @@ public sealed class LinkTests : IDisposable
     public LinkTests()
     {
         _hostSettings = new HostSettings(_folder.Path);
-        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen());
+        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips());
         _server.Start(0, null);
         _link = new PcLink(Identity.Load(Identity.CreatePfx("phone")), _settings, "Phone", action => { lock (this) action(); });
     }
@@ -121,6 +121,128 @@ public sealed class LinkTests : IDisposable
     }
 
     [Fact]
+    public async Task Tells_of_the_open_apps_while_asked_and_allowed_and_switches()
+    {
+        var news = new List<Message>();
+        _link.AppsChanged += m => { lock (news) news.Add(m); };
+        T[] All<T>() { lock (news) return [.. news.OfType<T>()]; }
+        await PairAsync();
+        Assert.True(_link.Status.HasApps);
+        await Task.Delay(400);
+        Assert.Empty(news);
+
+        _link.Send(new Message.WatchApps(true));
+        await Until(() => All<Message.AppIcon>().Length == 2, "the icons");
+        Assert.Equal(FakeApps.Now, Assert.Single(All<Message.Apps>())); // told once, all of it intact
+        Assert.Equal([1, 9], All<Message.AppIcon>()[1].Image);
+        _link.Send(new Message.ShowWindow(3));
+        await Until(() => All<Message.Apps>().Length == 2, "the switch");
+        Assert.Equal(3u, All<Message.Apps>()[1].Active);
+        Assert.Equal([3u], FakeApps.Shown);
+
+        _hostSettings.AllowApps = false;
+        await Until(() => All<Message.Apps>().Length == 3, "being told it's off");
+        Assert.False(All<Message.Apps>()[2].IsAllowed);
+        _link.Send(new Message.ShowWindow(1));
+        await Task.Delay(400);
+        Assert.Equal([3u], FakeApps.Shown);
+        _hostSettings.AllowApps = true;
+        await Until(() => All<Message.Apps>().Length == 4, "them again");
+        Assert.Equal(2, All<Message.AppIcon>().Length);
+        Assert.Equal([3u], FakeApps.Shown); // what was refused isn't done later
+        _link.Send(new Message.WatchApps(false));
+        await Task.Delay(100);
+        FakeApps.Now = FakeApps.Now with { Active = 2 };
+        await Task.Delay(500);
+        Assert.Equal(4, All<Message.Apps>().Length);
+        _link.Send(new Message.Text("x")); // and all's still well
+        await Until(() => _injector.Log.Length == 1, "the input");
+    }
+
+    [Fact]
+    public void What_a_PC_can_do_survives_the_wire_and_an_earlier_phone_reads_the_same()
+    {
+        foreach (var viewing in Enum.GetValues<Viewing>())
+        foreach (var hasApps in new[] { true, false })
+        foreach (var hasClips in new[] { true, false })
+        {
+            var welcome = new Message.Welcome(1, true, "PC", viewing, hasApps, hasClips);
+            Assert.Equal(welcome, Message.Decode(welcome.Encode().AsSpan(2)));
+            var paired = new Message.PairResult(true, viewing, hasApps, hasClips);
+            Assert.Equal(paired, Message.Decode(paired.Encode().AsSpan(2)));
+        }
+        Assert.Equal(new Message.PairResult(false), Message.Decode(new Message.PairResult(false, Viewing.Pointed, true, true).Encode().AsSpan(2)));
+        var windows = Enumerable.Range(0, Message.Apps.MostWindows / Message.Apps.Most).Select(i => new Message.AppWindow((uint)i, new string('漢', 80))).ToList();
+        var most = new Message.Apps(7, [.. Enumerable.Range(0, Message.Apps.Most).Select(i => new Message.App((ushort)i, new string('漢', 80), 1, windows))]);
+        Assert.ThrowsAny<InvalidDataException>(() => Message.Decode([40, 1, 0, 0, 0, 0, 3, 1]));
+        Assert.Equal(most, Message.Decode(most.Encode().AsSpan(2)));
+    }
+
+    [Fact]
+    public async Task Tells_of_the_clipboard_history_while_asked_and_allowed_pastes_and_copies()
+    {
+        var news = new List<Message>();
+        _link.ClipsChanged += m => { lock (news) news.Add(m); };
+        T[] All<T>() { lock (news) return [.. news.OfType<T>()]; }
+        await PairAsync();
+        Assert.True(_link.Status.HasClips);
+        _link.Send(new Message.PasteClip(1)); // before it was told of any
+        await Task.Delay(300);
+        Assert.Empty(news);
+        Assert.Empty(FakeClips.Used);
+
+        _link.Send(new Message.WatchClips(true));
+        await Until(() => All<Message.ClipPicture>().Length == 1, "the picture");
+        Assert.Equal(FakeClips.Now, Assert.Single(All<Message.Clips>()));
+        Assert.Equal([2, 9], All<Message.ClipPicture>()[0].Image);
+        await Task.Delay(900);
+        Assert.Single(All<Message.Clips>()); // once
+
+        _link.Send(new Message.ReadClip(3));
+        await Until(() => All<Message.ClipText>().Any(t => t.Part == ClipPart.Last), "the text");
+        Assert.True(All<Message.ClipText>().Length > 1);
+        Assert.Equal(FakeClips.Long, string.Concat(All<Message.ClipText>().Select(t => t.Value)));
+        foreach (var refused in new ushort[] { 2, 4 }) // an image, and too long
+        {
+            _link.Send(new Message.ReadClip(refused));
+            await Until(() => All<Message.ClipText>()[^1] == new Message.ClipText(refused, ClipPart.Refused, ""), "a no");
+        }
+
+        _link.Send(new Message.PasteClip(3));
+        _link.Send(new Message.WatchClips(false)); // the phone closes the list at once
+        await Until(() => _injector.Log.Length == 3, "the paste");
+        Assert.Equal(["Ctrl down", "shortcut v", "Ctrl up"], _injector.Log);
+        _link.Send(new Message.PasteClip(9)); // gone by now
+        await Until(() => FakeClips.Used.Count == 2, "the try");
+        await Task.Delay(100);
+        Assert.Equal(3, _injector.Log.Length);
+
+        _hostSettings.AllowClips = false;
+        _link.Send(new Message.WatchClips(true));
+        await Until(() => All<Message.Clips>()[^1].State == ClipsState.TurnedOff, "being told it's off");
+        var told = All<Message.ClipText>().Length;
+        _link.Send(new Message.PasteClip(1));
+        _link.Send(new Message.ReadClip(1));
+        await Until(() => All<Message.ClipText>().Length == told + 1, "a no");
+        Assert.Equal(ClipPart.Refused, All<Message.ClipText>()[^1].Part);
+        Assert.Equal([3, 9], FakeClips.Used);
+        Assert.False(new HostSettings(_folder.Path).AllowClips);
+    }
+
+    [Fact]
+    public void Clips_survive_the_wire()
+    {
+        var most = new Message.Clips(ClipsState.Ready, [.. Enumerable.Range(0, Message.Clips.Most).Select(i => Message.Clip.Of((ushort)i, new string('漢', 500)))]);
+        Assert.Equal(most, Message.Decode(most.Encode().AsSpan(2)));
+        var part = new Message.ClipText(1, ClipPart.More, new string('漢', Message.ClipText.LongestPart));
+        Assert.Equal(part, Message.Decode(part.Encode().AsSpan(2)));
+        Assert.ThrowsAny<InvalidDataException>(() => Message.Decode([42, 0, 3, 1]));
+        Assert.Equal(new Message.Clip(1, false, "a b", true), Message.Clip.Of(1, "a b"));
+        Assert.Equal(new Message.Clip(1, false, "a b ", false), Message.Clip.Of(1, "\r\n a\t\n  b\n"));
+        Assert.Equal(new Message.Clip(1, false, new string('x', 199), false), Message.Clip.Of(1, new string('x', 199) + "😀"));
+    }
+
+    [Fact]
     public async Task Reconnects_without_pairing_again()
     {
         await PairAsync();
@@ -207,7 +329,7 @@ public sealed class LinkTests : IDisposable
         await PairAsync();
         _link.Pause();
         using var folder = new TempFolder();
-        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC", () => new FakeScreen());
+        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips());
         impostor.Start(0, null);
         _link.Connect(_settings.KnownPcs[0] with { Port = impostor.Port });
         await UntilState(LinkState.Retrying);

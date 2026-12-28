@@ -35,6 +35,8 @@
       <StackPanel Spacing="4">
         <ToggleSwitch Content="Let new phones ask to pair" IsChecked="{Binding AllowNewPhones}" />
         <ToggleSwitch Content="Let paired phones see the screen around the mouse" IsChecked="{Binding AllowView}" />
+        <ToggleSwitch Content="Let paired phones see and switch between open apps" IsChecked="{Binding AllowApps}" />
+        <ToggleSwitch Content="Let paired phones see and paste the clipboard history (Win+V)" IsChecked="{Binding AllowClips}" />
         <ToggleSwitch Content="Start with Windows" IsChecked="{Binding StartWithWindows}" />
       </StackPanel>
 

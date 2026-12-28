@@ -10,8 +10,8 @@ namespace Temoto.Client.Net;
 
 public enum LinkState { Idle, Connecting, ConfirmCode, WaitingForPc, Connected, Retrying }
 
-/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure, <paramref name="Viewing"/> for whether the connected PC can show its screen.</summary>
-public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null, Viewing Viewing = Viewing.None);
+/// <summary>What the link is doing, for showing. <paramref name="Digits"/> while pairing, <paramref name="Problem"/> after a failure, <paramref name="Viewing"/> for how the connected PC can show its screen, <paramref name="HasApps"/> and <paramref name="HasClips"/> for whether it can list its apps and what was copied.</summary>
+public sealed record LinkStatus(LinkState State, string PcName = "", string? Digits = null, string? Problem = null, Viewing Viewing = Viewing.None, bool HasApps = false, bool HasClips = false);
 
 /// <summary>
 /// The connection to a PC: keeps one up to the chosen PC, finding it again if its address changed.
@@ -41,6 +41,11 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
     public event Action<Message.View>? Viewed;
     /// <summary>Where the PC's pointer is, a <see cref="Message.Pointer"/>, or what it looks like, a <see cref="Message.PointerShape"/>; not on the UI's thread either.</summary>
     public event Action<Message>? Pointed;
+
+    /// <summary>The PC's open apps, <see cref="Message.Apps"/>, or what one looks like, a <see cref="Message.AppIcon"/>; not on the UI's thread either.</summary>
+    public event Action<Message>? AppsChanged;
+    /// <summary>The clipboard's history, <see cref="Message.Clips"/>, a <see cref="Message.ClipPicture"/> or <see cref="Message.ClipText"/>; not on the UI's thread either.</summary>
+    public event Action<Message>? ClipsChanged;
 
     /// <summary>Queues input for the PC; dropped while there's no connection.</summary>
     public void Send(Message message) => _outgoing?.Writer.TryWrite(message);
@@ -183,17 +188,17 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         var known = settings.KnownPcs.Any(p => p.Fingerprint == pc);
         if (welcome.Paired && !known)
             throw new LinkException($"{welcome.PcName} still has this phone from an earlier pairing. Remove it in Temoto on the PC, then try again.");
-        var viewing = welcome.Viewing;
+        var status = new LinkStatus(LinkState.Connected, welcome.PcName, Viewing: welcome.Viewing, HasApps: welcome.HasApps, HasClips: welcome.HasClips);
         if (!welcome.Paired)
-            viewing = await PairAsync(tls, pc, welcome.PcName, cancel);
+            status = await PairAsync(tls, pc, welcome.PcName, cancel);
         Remember(new KnownPc(pc, welcome.PcName, host, port), cancel);
 
-        await ControlAsync(tls, welcome.PcName, viewing, cancel);
+        await ControlAsync(tls, status, cancel);
         return true;
     }
 
-    /// <summary>Pairs, or throws; true if the PC can show its screen.</summary>
-    private async Task<Viewing> PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
+    /// <summary>Pairs, or throws; tells what the PC can do.</summary>
+    private async Task<LinkStatus> PairAsync(SslStream tls, string pc, string pcName, CancellationToken cancel)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(PairingTimeout);
@@ -216,7 +221,7 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
             await tls.WriteAsync(new Message.PairConfirm().Encode(), timeout.Token);
             if (await result is not Message.PairResult { Accepted: true } paired)
                 throw new LinkException($"{pcName} didn't pair.");
-            return paired.Viewing;
+            return new(LinkState.Connected, pcName, Viewing: paired.Viewing, HasApps: paired.HasApps, HasClips: paired.HasClips);
         }
         catch (Exception e) when (!cancel.IsCancellationRequested && (e is OperationCanceledException || IsNetwork(e)))
         {
@@ -224,12 +229,12 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
         }
     }
 
-    private async Task ControlAsync(SslStream tls, string pcName, Viewing viewing, CancellationToken cancel)
+    private async Task ControlAsync(SslStream tls, LinkStatus status, CancellationToken cancel)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var outgoing = Channel.CreateUnbounded<Message>(new() { SingleReader = true });
         _outgoing = outgoing;
-        Report(new(LinkState.Connected, pcName, Viewing: viewing), cancel);
+        Report(status, cancel);
         try
         {
             var ends = await Task.WhenAny(WriteAsync(tls, outgoing.Reader, stop.Token), ReadAsync(tls, outgoing.Writer, stop.Token), PingAsync(outgoing.Writer, stop.Token));
@@ -287,6 +292,10 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
                 return;
             if (message is Message.Pointer or Message.PointerShape)
                 Pointed?.Invoke(message);
+            if (message is Message.Apps or Message.AppIcon)
+                AppsChanged?.Invoke(message);
+            if (message is Message.Clips or Message.ClipPicture or Message.ClipText)
+                ClipsChanged?.Invoke(message);
             if (message is not Message.View view)
                 continue;
             Viewed?.Invoke(view);

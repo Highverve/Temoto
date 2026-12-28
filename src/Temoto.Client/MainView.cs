@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Temoto.Client.Deck;
 using Temoto.Client.Settings;
 using Temoto.Client.Theme;
@@ -22,6 +23,8 @@ public sealed class MainView : UserControl
     private readonly DeckControl _deck;
     private bool _isAway;
     private readonly TurnHost _page;
+    private readonly SettingsView _settings = new();
+    private int _windowAngle;
 
     public MainView(MainViewModel model, IPlatform platform, Action<Message> send)
     {
@@ -29,11 +32,15 @@ public sealed class MainView : UserControl
         DataContext = model;
         _backdrop = new Backdrop(CurrentPalette());
         _deck = new DeckControl(model.Settings, platform, send, CurrentPalette());
-        _page = new TurnHost { Child = new SettingsView(), IsVisible = model.IsSettingsOpen, ClipToBounds = true };
+        _page = new TurnHost { Child = _settings, IsVisible = model.IsSettingsOpen, ClipToBounds = true };
         Content = new Panel { Children = { _backdrop, _deck, _page } };
 
         _deck.SettingsRequested += model.ShowSettings;
-        _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing);
+        _deck.ProfilesRequested += model.ShowProfiles;
+        model.ArrangeRequested += _deck.Edit;
+        model.SettingsRequested += _deck.EndEdit;
+        _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing, model.Status.HasApps, model.Status.HasClips);
+        _deck.CopyRequested += Copy;
         model.PropertyChanged += OnModelChanged;
         model.Settings.PropertyChanged += OnSettingChanged;
         platform.UprightAngleChanged += Orient;
@@ -50,6 +57,25 @@ public sealed class MainView : UserControl
 
     /// <summary>News of the PC's pointer, from any thread.</summary>
     public void ShowPointer(Message news) => _deck.ShowPointer(news);
+
+    /// <summary>The PC's open apps, or an icon, from any thread.</summary>
+    public void ShowApps(Message news) => _deck.ShowApps(news);
+
+    /// <summary>What was copied on the PC, from any thread.</summary>
+    public void ShowClips(Message news) => _deck.ShowClips(news);
+
+    private async void Copy(string text)
+    {
+        try
+        {
+            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+                await clipboard.SetTextAsync(text);
+        }
+        catch (Exception)
+        {
+            // Android refused it: nothing's copied, and the app is no worse for it.
+        }
+    }
 
     /// <summary>The app left the screen, or came back.</summary>
     public void SetAway(bool isAway)
@@ -89,8 +115,17 @@ public sealed class MainView : UserControl
 
     private void OnBack(object? sender, RoutedEventArgs e)
     {
-        if (!_model.IsSettingsOpen)
+        if (!_model.IsSettingsOpen && !_deck.IsEditing && !_deck.HasClipsOpen)
             return;
+        if (!_model.IsSettingsOpen)
+        {
+            if (_deck.IsEditing)
+                _deck.EndEdit();
+            else
+                _deck.ToggleClips();
+            e.Handled = true;
+            return;
+        }
         _model.GoBack();
         e.Handled = true;
     }
@@ -100,9 +135,23 @@ public sealed class MainView : UserControl
         if (Bounds.Width <= 0)
             return;
         var angle = Turn.Choose(_platform.UprightAngle, _deck.Angle, _model.Settings.Orientation, Bounds.Size);
+        var canvas = Turn.Canvas(Bounds.Size, angle);
+        _model.IsLandscape = canvas.Width > canvas.Height;
+        if (_windowAngle != _platform.WindowAngle)
+        {
+            _windowAngle = _platform.WindowAngle;
+            _deck.Face(angle, animate: false);
+            _page.Snap(angle);
+        }
         _deck.Angle = angle;
         _backdrop.Angle = angle;
         _page.Angle = angle;
+        if (!_model.IsTyping)
+            _platform.TurnWindow(null);
+        else if (angle != 0)
+            _platform.TurnWindow(angle);
+        else
+            Dispatcher.UIThread.Post(_settings.FocusEntry, DispatcherPriority.Background); // once it's laid out
         PageInsets = Turn.Insets(_platform.SafeInsets, angle);
     }
 
@@ -116,7 +165,15 @@ public sealed class MainView : UserControl
         }
         else if (e.PropertyName == nameof(MainViewModel.StatusText))
         {
-            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.Viewing);
+            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.Viewing, _model.Status.HasApps, _model.Status.HasClips);
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsTyping))
+        {
+            Orient();
+            if (_model.IsTyping)
+                DispatcherTimer.RunOnce(_settings.FocusEntry, TimeSpan.FromMilliseconds(900)); // even if the window won't turn
+            else
+                TopLevel.GetTopLevel(this)?.FocusManager?.ClearFocus(); // which puts the keyboard away
         }
     }
 

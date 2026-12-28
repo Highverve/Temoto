@@ -53,15 +53,22 @@ public sealed partial class DeckControl
         (touch.On.IsRising, touch.On.Heat, touch.On.Growth, touch.On.GrowthSpeed) = (false, 0, 0, 0);
         _trackpad.Cancel(); // a click from there would move the caret away
         var row = touch.On.Id[..touch.On.Id.IndexOf('.')];
-        _slide = new Slide(touch, RowOf(row), touch.On.Place.Bounds, new WordSelection(_sendUnseen, _typed), now);
+        _slide = new Slide(touch, RowOf(row, touch.On.Place.Bounds), touch.On.Place.Bounds, new WordSelection(_sendUnseen, _typed), now);
         _typedBar.IsStruck = true;
         SyncTyped(now);
         if (_settings.Haptics)
             _platform.Haptic();
     }
 
-    private Rect RowOf(string id) => _elements.Where(e => e.Place.Part == Part.Key && e.Id.StartsWith(id + ".", StringComparison.Ordinal))
-        .Select(e => e.Place.Bounds).Aggregate((a, b) => a.Union(b));
+    /// <summary>The row with this key, as far as its card goes: a split keyboard has two, with the pad between.</summary>
+    private Rect RowOf(string id, Rect key)
+    {
+        var card = _elements.Find(e => e.Place.Part == Part.Card && e.Place.Bounds.Contains(key.Center))?.Place.Bounds ?? new Rect(Canvas);
+        // A radial keyboard has few keys at one height, so there it's as wide as all of them.
+        var all = _elements.Where(e => e.Place.Part == Part.Key && (Side.RadialKeyboard || e.Id.StartsWith(id + ".", StringComparison.Ordinal)) && card.Contains(e.Place.Bounds.Center))
+            .Select(e => e.Place.Bounds).Aggregate((a, b) => a.Union(b));
+        return new Rect(all.X, key.Y, all.Width, key.Height);
+    }
 
     /// <summary>Brings the words to where the finger is; true while something moves by itself.</summary>
     private bool MoveSlide(long now, double passed)
@@ -127,8 +134,24 @@ public sealed partial class DeckControl
 
     // ---- Copy, Cut and Paste ----
 
-    private Rect ActionBar => _elements.Find(e => e.Place.Part == Part.Typed)?.Place.Bounds
-        ?? RowOf(_elements.Where(e => e.Place.Part == Part.Key).MinBy(e => e.Place.Bounds.Y)!.Id.Split('.')[0]);
+    private const double LeastActionWidth = 220;
+
+    private Rect ActionBar
+    {
+        get
+        {
+            if (_elements.Find(e => e.Place.Part == Part.Typed) is { } typed)
+            {
+                // Over half a small keyboard it's too narrow for them, so then they reach over what's beside it.
+                var bar = typed.Place.Bounds;
+                var width = Math.Max(bar.Width, LeastActionWidth);
+                return new Rect(Math.Clamp(bar.Center.X - width / 2, 4, Canvas.Width - width - 4), bar.Y, width, bar.Height);
+            }
+            if (_elements.Where(e => e.Place.Part == Part.Key).MinBy(e => e.Place.Bounds.Y) is not { } first)
+                return _elements.Find(e => e.Place.Part == Part.Clips)?.Place.Bounds.WithHeight(42) ?? default;
+            return RowOf(first.Id.Split('.')[0], first.Place.Bounds);
+        }
+    }
 
     private Rect[] ActionCells()
     {

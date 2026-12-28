@@ -31,6 +31,15 @@ public sealed class TurnHost : Decorator
         }
     }
 
+    /// <summary>Turns at once, as when the window itself turned.</summary>
+    public void Snap(int angle)
+    {
+        _angle = angle;
+        _since.Reset();
+        InvalidateMeasure();
+        Tick();
+    }
+
     protected override Size MeasureOverride(Size available)
     {
         Child?.Measure(Turn.Canvas(available, _angle));

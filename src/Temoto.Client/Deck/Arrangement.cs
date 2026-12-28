@@ -1,20 +1,22 @@
 namespace Temoto.Client.Deck;
 
-/// <summary>The pieces that can be moved around.</summary>
-public enum DeckGroup { Keyboard, Pad, Buttons, Wheel }
+/// <summary>The pieces that can be moved around. The last two are only apart when the keyboard is split, and then Keyboard is its left half.</summary>
+public enum DeckGroup { Keyboard, Pad, Buttons, Wheel, Apps, KeyboardRight, Typed }
 
 /// <summary>
 /// The groups' order, in lines: in portrait rows from the top, each from left to right; in landscape columns from
 /// the left, each from top to bottom. The keyboard and pad are never in the same line, as there isn't room for both.
-/// Kept in the settings as text, such as "Pad,Wheel|Buttons|Keyboard".
+/// The apps came later, and are only in it once they've been added. Kept in the settings as text, such as "Pad,Wheel|Buttons|Keyboard".
+/// A split keyboard, in landscape only, has an arrangement of its own, with each half and the typed text in it.
 /// </summary>
 public static class Arrangement
 {
     public const string DefaultPortrait = "Pad,Wheel|Buttons|Keyboard";
     public const string DefaultLandscape = "Keyboard|Pad,Buttons|Wheel";
+    private const int MostInLine = 3;
 
-    /// <summary>Reads one, falling back to the usual if it isn't each group exactly once.</summary>
-    public static List<List<DeckGroup>> Read(string? text, bool isPortrait)
+    /// <summary>Reads one, falling back to the usual if it isn't each group exactly once, but for the apps.</summary>
+    public static List<List<DeckGroup>> Read(string? text, bool isPortrait, bool isSplit = false)
     {
         List<List<DeckGroup>> lines = [];
         foreach (var line in (text ?? "").Split('|'))
@@ -27,11 +29,41 @@ public static class Arrangement
             }
             lines.Add(groups);
         }
-        if (!lines.Any(l => l.Contains(DeckGroup.Wheel)))
+        if (!isSplit && !lines.Any(l => l.Contains(DeckGroup.Wheel)))
             lines = WithWheel(lines, isPortrait);
         var all = lines.SelectMany(l => l).ToList();
-        var isWhole = all.Count == 4 && all.Distinct().Count() == 4 && lines.All(l => l.Count > 0) && Fits(lines, isPortrait);
-        return isWhole ? lines : Read(isPortrait ? DefaultPortrait : DefaultLandscape, isPortrait);
+        var needed = Enum.GetValues<DeckGroup>().Where(g => g != DeckGroup.Apps && (isSplit || g is not (DeckGroup.KeyboardRight or DeckGroup.Typed)));
+        var isWhole = all.Where(g => g != DeckGroup.Apps).Order().SequenceEqual(needed) && all.Distinct().Count() == all.Count && lines.All(l => l.Count > 0) && Fits(lines, isPortrait);
+        return isWhole ? lines : isSplit ? Read(Split(null), isPortrait, isSplit) : Read(isPortrait ? DefaultPortrait : DefaultLandscape, isPortrait);
+    }
+
+    /// <summary>What a landscape arrangement becomes when its keyboard is first split: half at each end, and the typed text over the pad.</summary>
+    public static string Split(string? text)
+    {
+        var lines = Read(text, isPortrait: false);
+        SetApart(lines, DeckGroup.Keyboard, MostInLine - 1); // leaving room for the typed text
+        lines.RemoveAll(l => l is [DeckGroup.Keyboard]);
+        lines.Insert(0, [DeckGroup.Keyboard]);
+        lines.Add([DeckGroup.KeyboardRight]);
+        var pad = lines.Find(l => l.Contains(DeckGroup.Pad))!;
+        (pad.Count < MostInLine ? pad : lines[0]).Insert(0, DeckGroup.Typed);
+        return Write(lines);
+    }
+
+    /// <summary>Gives a group a line of its own: what was beside it joins the pad, or if that has no room, a line next to it.</summary>
+    public static void SetApart(List<List<DeckGroup>> lines, DeckGroup group, int most = MostInLine)
+    {
+        var at = lines.FindIndex(l => l.Contains(group));
+        if (at < 0 || lines[at].Count == 1)
+            return;
+        var line = lines[at];
+        var isBefore = line[0] != group;
+        List<DeckGroup> rest = [.. line.Where(g => g != group)];
+        line.RemoveAll(g => g != group);
+        if (lines.Find(l => l.Contains(DeckGroup.Pad)) is { } pad && pad.Count + rest.Count <= most)
+            pad.InsertRange(isBefore ? 0 : pad.Count, rest);
+        else
+            lines.Insert(isBefore ? at : at + 1, rest);
     }
 
     // Up to 0.2 the wheel was part of the pad, and portrait was a single column.
@@ -44,17 +76,51 @@ public static class Arrangement
         return lines;
     }
 
-    // Landscape isn't tall enough for the keyboard with more than one other, either.
+    public static bool IsKeyboard(DeckGroup group) => group is DeckGroup.Keyboard or DeckGroup.KeyboardRight;
+
+    /// <summary>Whether this group shares a line with the keyboard, or is the keyboard and shares its own, not counting the typed text.</summary>
+    public static bool IsBesideKeyboard(string text, DeckGroup group) =>
+        text.Split('|').Select(l => l.Split(',').Select(Enum.Parse<DeckGroup>).Where(g => g != DeckGroup.Typed).ToList())
+            .Any(l => l.Count > 1 && l.Contains(group) && l.Any(IsKeyboard));
+
+    // Landscape isn't tall enough for the keyboard with more than one other, either, and nothing has room for four.
     private static bool Fits(List<List<DeckGroup>> lines, bool isPortrait) =>
-        !lines.Any(l => l.Contains(DeckGroup.Keyboard) && (l.Contains(DeckGroup.Pad) || (!isPortrait && l.Count > 2)));
+        !lines.Any(l => l.Count(g => IsKeyboard(g) || g == DeckGroup.Pad) > 1 || (!isPortrait && l.Any(IsKeyboard) && l.Count > 2) || l.Count > MostInLine);
 
     public static string Write(IEnumerable<IEnumerable<DeckGroup>> lines) => string.Join('|', lines.Select(l => string.Join(',', l)));
 
-    /// <summary>The quick swap: columns change sides; in portrait the keyboard, with what's beside it, goes to the other end.</summary>
-    public static string Swap(string? text, bool isPortrait)
+    /// <summary>Puts in the apps, if they aren't yet: by the keyboard (or if it's split, the pad), lying flat, or else in a line of their own.</summary>
+    public static string? With(string? text, DeckGroup group, bool isPortrait, bool isSplit = false)
     {
-        var lines = Read(text, isPortrait);
-        if (!isPortrait)
+        var lines = Read(text, isPortrait, isSplit);
+        if (lines.Any(l => l.Contains(group)))
+            return text;
+        if (isSplit)
+        {
+            var pad = lines.FindIndex(l => l.Contains(DeckGroup.Pad));
+            if (lines[pad].Count < MostInLine)
+                lines[pad].Add(group);
+            else
+                lines.Insert(pad + 1, [group]);
+            return Write(lines);
+        }
+        var keyboard = lines.FindIndex(l => l.Contains(DeckGroup.Keyboard));
+        if (isPortrait)
+            lines.Insert(keyboard, [group]);
+        else if (lines[keyboard].Count < 2)
+            lines[keyboard].Add(group);
+        else
+            lines.Add([group]);
+        return Write(lines);
+    }
+
+    /// <summary>The quick swap: columns change sides; in portrait the keyboard, with what's beside it, goes to the other end, or without one all the rows turn round.</summary>
+    public static string Swap(string? text, bool isPortrait, bool hasKeyboard = true, bool isSplit = false)
+    {
+        var lines = Read(text, isPortrait, isSplit);
+        if (isSplit) // the halves trade places first, so that each stays by its own hand
+            lines = lines.ConvertAll(l => l.ConvertAll(g => g switch { DeckGroup.Keyboard => DeckGroup.KeyboardRight, DeckGroup.KeyboardRight => DeckGroup.Keyboard, _ => g }));
+        if (!isPortrait || !hasKeyboard)
         {
             lines.Reverse();
             return Write(lines);
@@ -67,9 +133,11 @@ public static class Arrangement
     }
 
     /// <summary>Everywhere a group could be put, the others keeping their order.</summary>
-    public static List<string> Moves(string? text, DeckGroup group, bool isPortrait)
+    public static List<string> Moves(string? text, DeckGroup group, bool isPortrait, bool isSplit = false)
     {
-        var rest = Read(text, isPortrait);
+        var rest = Read(text, isPortrait, isSplit);
+        // A column with only the typed text in it is mostly empty, so nothing leaves it alone in one.
+        var keepsCompany = isSplit && !rest.Any(l => l is [DeckGroup.Typed]);
         foreach (var line in rest)
             line.Remove(group);
         rest.RemoveAll(l => l.Count == 0);
@@ -89,8 +157,25 @@ public static class Arrangement
         {
             var lines = rest.ConvertAll(x => x.ToList());
             lines.Insert(at, [group]);
+            if (keepsCompany && group == DeckGroup.Typed)
+                continue;
             moves.Add(Write(lines));
         }
-        return moves;
+        return keepsCompany ? [.. moves.Select(WithCompany).Distinct()] : moves;
+    }
+
+    // The typed text, if it's alone, goes over the pad, or if that has no room, over half the keyboard.
+    private static string WithCompany(string text)
+    {
+        var lines = Read(text, isPortrait: false, isSplit: true);
+        if (lines.Find(l => l is [DeckGroup.Typed]) is not { } alone)
+            return text;
+        var pad = lines.Find(l => l.Contains(DeckGroup.Pad))!;
+        var over = pad.Count < MostInLine ? pad : lines.Find(l => l.Count < 2 && l.Any(IsKeyboard));
+        if (over is null)
+            return text;
+        over.Insert(0, DeckGroup.Typed);
+        lines.Remove(alone);
+        return Write(lines);
     }
 }

@@ -19,6 +19,9 @@ public sealed record KeyDef(KeyKind Kind, string Label, double Width = 1)
         or PcKey.PageUp or PcKey.PageDown or PcKey.Tab or PcKey.VolumeUp or PcKey.VolumeDown;
 }
 
+/// <summary>One thumb's part of a radial keyboard: rows above, two circles of keys around Space, and a row below.</summary>
+public sealed record RadialHalf(IReadOnlyList<IReadOnlyList<KeyDef>> Above, IReadOnlyList<KeyDef> Inner, IReadOnlyList<KeyDef> Outer, IReadOnlyList<KeyDef> Below);
+
 /// <summary>What's on each row, by layer, laid out as on Gboard with a row of PC keys above.</summary>
 public static class KeyboardLayers
 {
@@ -49,6 +52,54 @@ public static class KeyboardLayers
             _ => Function(),
         });
         return rows;
+    }
+
+    /// <summary>A row in two halves, five wide each, or less where it had fewer keys. Space goes to both.</summary>
+    public static (IReadOnlyList<KeyDef> Left, IReadOnlyList<KeyDef> Right) Split(IReadOnlyList<KeyDef> row)
+    {
+        var space = row.ToList().FindIndex(k => k.Kind == KeyKind.Space);
+        if (space >= 0)
+        {
+            var half = row[space] with { Width = row[space].Width / 2 };
+            return ([.. row.Take(space), half], [half, .. row.Skip(space + 1)]);
+        }
+        var left = row.Take((row.Count + 1) / 2).ToList();
+        var right = row.Skip(left.Count).ToList();
+        // What's at the outer ends, Shift and Backspace, makes up for the halves not being even.
+        if (left[0].IsSpecial)
+            left[0] = left[0] with { Width = 5 - left.Skip(1).Sum(k => k.Width) };
+        if (right[^1].IsSpecial)
+            right[^1] = right[^1] with { Width = 5 - right.SkipLast(1).Sum(k => k.Width) };
+        return (left, right);
+    }
+
+    // Clockwise, beginning just left of the top. The twelve commonest letters are the inner ones, each on the side and
+    // about in the direction that it has on an ordinary keyboard.
+    private static readonly Dictionary<Layer, (string Inner, string Outer)[]> Circles = new()
+    {
+        [Layer.Letters] = [("ertdsa", "qwfgvcxz"), ("uiolnh", "ypk.,mbj")],
+        [Layer.Symbols] = [("12345,", "@#$&-+*\""), ("67890.", "()/':;!?")],
+        [Layer.MoreSymbols] = [("~`|=^\\", "_%°•√π÷×"), ("{}[]<>", "£¢€¥©®™✓")],
+    };
+
+    /// <summary>What a radial keyboard has for each thumb.</summary>
+    public static IReadOnlyList<RadialHalf> Radial(Layer layer, bool numberRow)
+    {
+        var rows = Rows(layer, numberRow);
+        var tops = rows.Take(numberRow ? 2 : 1).Select(Split).ToList();
+        var known = rows.SelectMany(r => r).Where(k => k.Kind == KeyKind.Character).DistinctBy(k => k.Label).ToDictionary(k => k.Label);
+        KeyDef[] Find(string characters) => [.. characters.Select(c => known.GetValueOrDefault(c.ToString()) ?? new KeyDef(KeyKind.Character, c.ToString()))];
+        var keys = rows.Skip(tops.Count).SelectMany(r => r).ToList();
+        KeyDef[] below = layer == Layer.Function ? [To("?123", Layer.Symbols), Modifier("", PcKey.Shift, icon: Icon.Shift)]
+            : [rows[^1][0], rows[^2][0]];
+        return
+        [
+            .. Enumerable.Range(0, 2).Select(i => new RadialHalf(
+                [.. tops.Select(t => i == 0 ? t.Left : t.Right)],
+                layer == Layer.Function ? [.. keys.Skip(i * 6).Take(6)] : Find(Circles[layer][i].Inner),
+                layer == Layer.Function ? [.. keys.Skip(12 + i * 6).Take(6)] : Find(Circles[layer][i].Outer),
+                i == 0 ? below : [Pc("", PcKey.Enter, Icon.Enter), Backspace()])),
+        ];
     }
 
     private static IEnumerable<IReadOnlyList<KeyDef>> Letters() =>

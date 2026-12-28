@@ -14,6 +14,9 @@ public sealed partial class WindowsInput : IInputInjector
 
     public void Key(PcKey key, bool down) => Send(VirtualKey((ushort)key, down));
 
+    /// <summary>Input that does nothing.</summary>
+    internal static void Nudge() => Send(Mouse(MouseMove, 0, 0, 0));
+
     public void Move(int dx, int dy) => Send(Mouse(MouseMove, dx, dy, 0));
 
     public void Wheel(int dx, int dy)

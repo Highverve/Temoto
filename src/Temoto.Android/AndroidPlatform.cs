@@ -1,4 +1,5 @@
 using Android.App;
+using Android.Content.PM;
 using Android.Hardware;
 using Android.OS;
 using Android.Views;
@@ -104,15 +105,37 @@ internal sealed class AndroidPlatform : IPlatform
             if (quarter != 180) // upside down: leave it, as Android does on phones
                 _tiltQuarter = quarter;
         }
-        // Large screens may ignore the portrait lock (Android 16 on), so allow for what the window did itself.
-        var window = _activity?.WindowManager?.DefaultDisplay?.Rotation switch
+        Update();
+    }
+
+    public int WindowAngle => _activity?.WindowManager?.DefaultDisplay?.Rotation switch
+    {
+        SurfaceOrientation.Rotation90 => 90,
+        SurfaceOrientation.Rotation180 => 180,
+        SurfaceOrientation.Rotation270 => 270,
+        _ => 0,
+    };
+
+    public void TurnWindow(int? angle)
+    {
+        if (_activity is null)
+            return;
+        var wanted = angle is not { } by ? ScreenOrientation.Portrait : ((WindowAngle + by) % 360) switch
         {
-            SurfaceOrientation.Rotation90 => 90,
-            SurfaceOrientation.Rotation180 => 180,
-            SurfaceOrientation.Rotation270 => 270,
-            _ => 0,
+            90 => ScreenOrientation.Landscape,
+            180 => ScreenOrientation.ReversePortrait,
+            270 => ScreenOrientation.ReverseLandscape,
+            _ => ScreenOrientation.Portrait,
         };
-        var upright = (720 - _tiltQuarter - window) % 360;
+        if (_activity.RequestedOrientation != wanted)
+            _activity.RequestedOrientation = wanted;
+    }
+
+    /// <summary>Works out the angle again, as after the window turned.</summary>
+    public void Update()
+    {
+        // Large screens may ignore the portrait lock (Android 16 on), so allow for what the window did itself.
+        var upright = (720 - _tiltQuarter - WindowAngle) % 360;
         if (upright == UprightAngle)
             return;
         UprightAngle = upright;

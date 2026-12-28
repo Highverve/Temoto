@@ -57,7 +57,8 @@ internal sealed class PanScroll
 
     private void Pressed(object? sender, PointerPressedEventArgs e)
     {
-        if (_finger is not null)
+        // Not from a grip: that drags what it's on.
+        if (_finger is not null || (e.Source as Visual)?.GetSelfAndVisualAncestors().Any(v => v is Control { Tag: "grip" }) == true)
             return;
         (_finger, _isPanning, _isGliding, _velocity) = (e.Pointer.Id, false, false, 0);
         _start = _last = e.GetPosition(_view);

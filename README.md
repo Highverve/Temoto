@@ -6,7 +6,10 @@ Use an Android phone as the keyboard and mouse of a Windows PC on the same Wi-Fi
 
 - A full keyboard with PC keys, a trackpad, mouse buttons and a scroll wheel
 - The PC's screen around the mouse, live on the trackpad
-- Drag them into the layout you like, with separate ones for portrait and landscape
+- The PC's open apps, to switch between them
+- A keyboard that splits in two for your thumbs in landscape, or goes round them in circles
+- The PC's clipboard history (Win+V), to paste from or copy to the phone
+- Drag them into the layout you like, in profiles to switch between, with separate ones for portrait and landscape
 - Themes, accent colors and animated backgrounds, light or dark
 - Encrypted, and only for phones you've paired by comparing a six-digit code
 

@@ -249,7 +249,7 @@ public sealed class DeckTests
         Assert.Equal(("w", false), (s.Deck.Typed.Text, s.Deck.Typed.HasSelection));
         Assert.Null(s.Deck.FindAction("Copy"));
 
-        s.Settings.ShowTyped = false; // over the top row of keys instead
+        s.Settings.Landscape = s.Settings.Landscape with { ShowTyped = false }; // over the top row of keys instead
         s.Platform.Hold(90);
         await s.Frames(600);
         key = s.Find("key2.8");
@@ -298,15 +298,622 @@ public sealed class DeckTests
         Assert.False(s.Deck.Typed.HasSelection);
     });
 
+    private static Button ButtonOn(Screen s, Func<Button, bool> which) => s.Window.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && which(b));
+
+    private static void Click(Screen s, Visual on)
+    {
+        var at = on.TranslatePoint(on.Bounds.WithX(0).WithY(0).Center, s.Window)!.Value;
+        s.Window.MouseDown(at, MouseButton.Left);
+        s.Window.MouseUp(at, MouseButton.Left);
+    }
+
+    [Theory, InlineData(0), InlineData(90)]
+    public Task Profiles_are_added_named_used_and_reordered_on_their_page(int angle) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        await s.Frames(600);
+        string All() => string.Join(' ', s.Settings.Profiles.Select((p, i) => i == s.Settings.ActiveProfile ? $"[{p.Name}]" : p.Name));
+        async Task Press(string text)
+        {
+            var button = ButtonOn(s, b => b.Content is string c && c == text);
+            button.BringIntoView();
+            await s.Frames(60);
+            Click(s, button);
+            await s.Frames(60);
+        }
+        await s.Tap("profiles");
+        Assert.True(s.Model.IsSettingsOpen);
+        Assert.Equal("Profiles", s.Model.PageTitle);
+        await s.Frames(400);
+        var isLying = angle != 0;
+        if (isLying)
+            s.Platform.WindowTurned = to => (s.Window.Width, s.Window.Height) = to == 0 ? (411, 890) : (890, 411);
+        async Task Name(string text)
+        {
+            await s.Frames(150);
+            Assert.True(s.Model.IsTyping);
+            Assert.Equal(angle, s.Platform.WindowAngle); // turned for the keyboard, with the page upright in it
+            var box = s.Window.GetVisualDescendants().OfType<TextBox>().Single();
+            Assert.True(box.IsFocused);
+            await s.Shot($"naming-{angle}");
+            s.Window.KeyTextInput(text); // over what was there, which is selected
+            s.Window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
+            await s.Frames(150);
+            Assert.False(s.Model.IsTyping);
+            Assert.Equal(0, s.Platform.WindowAngle);
+        }
+        await Press("New profile"); // which asks for its name
+        Assert.Equal("New profile", s.Model.PageTitle);
+        await Name("Sofa 2");
+        Assert.Equal("Default [Sofa 2]", All());
+        Assert.True(s.Deck.IsEditing); // then what's to be in it
+        Assert.False(s.Model.IsSettingsOpen);
+        await s.Frames(500);
+        await s.Tap("done");
+        Assert.False(s.Deck.IsEditing);
+        await s.Frames(500);
+        await s.Tap("profiles");
+        await s.Frames(400);
+        await Press("New profile");
+        await s.Frames(150);
+        await Press("Cancel");
+        await s.Frames(150);
+        Assert.Equal("Default [Sofa 2]", All());
+        async Task Menu(int index, string does)
+        {
+            Click(s, s.Window.GetVisualDescendants().OfType<Button>().Last(b => b.DataContext is ProfileRow row && row.Index == index && b.Content is Avalonia.Controls.Shapes.Path));
+            await s.Frames(60);
+            await Press(does);
+        }
+        await Menu(1, "Duplicate");
+        await Name("Sofa 2"); // taken
+        Assert.Equal("Default Sofa 2 [Sofa 3]", All());
+        Assert.True(s.Model.IsSettingsOpen);
+
+        Click(s, ButtonOn(s, b => b.DataContext is ProfileRow { Index: 0 }));
+        await s.Frames(60);
+        Assert.Equal("[Default] Sofa 2 Sofa 3", All());
+        Click(s, s.Window.GetVisualDescendants().OfType<Button>().Last(b => b.DataContext is ProfileRow { Index: 1 } && b.Content is Avalonia.Controls.Shapes.Path));
+        await s.Frames(60);
+        await s.Shot($"profiles-{angle}");
+        await Press("Delete");
+        Assert.Equal(3, s.Settings.Profiles.Count); // once more to be sure
+        await Press("Tap again");
+        Assert.Equal("[Default] Sofa 3", All());
+
+        // The first by its grip to the bottom, on a page that may lie on its side.
+        await Menu(0, "Duplicate");
+        await Name("Default 2");
+        Assert.Equal("Default [Default 2] Sofa 3", All());
+        s.Window.GetVisualDescendants().OfType<ScrollViewer>().First(v => v.Name == "Page").Offset = default;
+        await s.Frames(100);
+        var grip = s.Window.GetVisualDescendants().OfType<Border>().First(b => Equals(b.Tag, "grip"));
+        Point Down(double by) => grip.TranslatePoint(new Point(24, 28 + by), s.Window)!.Value;
+        var way = Enumerable.Range(0, 16).Select(i => Down(i * 10)).ToList();
+        s.Window.MouseDown(way[0], MouseButton.Left);
+        foreach (var at in way)
+        {
+            s.Window.MouseMove(at);
+            await s.Frames(16);
+        }
+        await s.Shot($"profiles-dragging-{angle}");
+        Assert.Equal("Default [Default 2] Sofa 3", All()); // not until it's let go
+        s.Window.MouseUp(way[^1], MouseButton.Left);
+        Assert.Equal("[Default 2] Sofa 3 Default", All());
+        await s.Frames(60);
+        await Press("Sizes and more");
+        Assert.Equal((SettingsPage.Layout, angle == 0 ? 0 : 1), (s.Model.Page, s.Model.EditedSide));
+        await s.Frames(400);
+        await s.Shot($"layout-{angle}");
+    });
+
+    [Theory, InlineData(0), InlineData(90)]
+    public Task Containers_are_removed_added_and_dragged_by_any_part_while_editing(int angle) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Deck.SetStatus("DESK", true, Viewing.None, hasApps: true);
+        await s.Frames(500);
+        LayoutSide Side() => angle == 0 ? s.Settings.Portrait : s.Settings.Landscape;
+        // By holding a handle.
+        await s.Tap("handle.Buttons", hold: 600);
+        Assert.True(s.Deck.IsEditing);
+        await s.Frames(500);
+        s.Sent.Clear();
+        Assert.Null(s.Deck.Find("settings"));
+        await s.Tap("key4.0");
+        await s.Tap("left");
+        Assert.Empty(s.Sent); // nothing works meanwhile
+        await s.Tap("remove.Wheel");
+        Assert.False(Side().Shows(DeckGroup.Wheel));
+        Assert.True((angle == 0 ? s.Settings.Landscape : s.Settings.Portrait).Shows(DeckGroup.Wheel));
+        await s.Frames(500);
+        await s.Tap("add.Apps");
+        await s.Frames(500);
+        Assert.Contains(new Message.WatchApps(true), s.Sent);
+        await s.Tap("remove.Keyboard");
+        await s.Frames(500);
+        await s.Shot($"editing-{angle}");
+        await s.Tap("add.Wheel");
+        await s.Tap("add.Keyboard");
+        await s.Frames(500);
+        await s.Shot($"editing-all-{angle}");
+        Assert.All(Enum.GetValues<DeckGroup>(), g => Assert.True(Side().Shows(g)));
+
+        // By its middle: it stays under the finger, and goes where it's let go.
+        var before = Side().Arrangement;
+        var (from, to) = (s.Find("card.Pad"), s.Find("card.Keyboard"));
+        s.Window.MouseDown(from, MouseButton.Left);
+        for (var i = 1; i <= 20; i++)
+        {
+            s.Window.MouseMove(from + (to - from) * i / 20 * 1.3);
+            await s.Frames(16);
+        }
+        await s.Shot($"editing-drag-{angle}");
+        s.Window.MouseUp(from + (to - from) * 1.3, MouseButton.Left);
+        Assert.NotEqual(before, Side().Arrangement);
+        await s.Frames(500);
+
+        foreach (var group in new[] { "Keyboard", "Pad", "Buttons", "Wheel" })
+        {
+            await s.Tap($"remove.{group}");
+            await s.Frames(400);
+        }
+        Assert.Null(s.Deck.Find("remove.Apps")); // the last one stays
+        await s.Shot($"editing-one-{angle}");
+        await s.Tap("add.Pad");
+        await s.Tap("done");
+        await s.Frames(500);
+        Assert.NotNull(s.Deck.Find("settings"));
+        await s.Tap("pad");
+        await s.Frames(400);
+        Assert.Contains(s.Sent, m => m is Message.Button);
+    });
+
+    [Theory, InlineData(0, false), InlineData(90, false), InlineData(0, true), InlineData(90, true)]
+    public Task Apps_switch_list_their_windows_and_scroll(int angle, bool isUpright) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Settings.Portrait = s.Settings.Portrait with { Arrangement = isUpright ? "Pad,Apps|Buttons,Wheel|Keyboard" : "Pad,Wheel|Buttons|Apps|Keyboard" };
+        s.Settings.Landscape = s.Settings.Landscape with { Arrangement = isUpright ? "Keyboard|Pad,Buttons|Apps|Wheel" : "Keyboard,Apps|Pad,Buttons|Wheel" };
+        await s.Frames(500);
+        await s.Shot($"apps-none-{angle}-{isUpright}");
+        s.Deck.SetStatus("DESK", true, Viewing.None, hasApps: true);
+        Assert.Equal([new Message.WatchApps(true)], s.Sent);
+        static Message.App App(int id, params string[] titles) => new((ushort)id, $"App {id}", (uint)(id * 100 + 1), [.. titles.Select((t, i) => new Message.AppWindow((uint)(id * 100 + 1 + i), t))]);
+        s.Deck.ShowApps(new Message.Apps(101, [App(1, "Inbox"), App(2, "Notes on a rather long subject that can't all fit in here", "Plan", "Budget 2027"), App(3, "Music")]));
+        foreach (var id in new ushort[] { 1, 2 })
+        {
+            using var icon = new SkiaSharp.SKBitmap(96, 96);
+            icon.Erase(id == 1 ? SkiaSharp.SKColors.Teal : SkiaSharp.SKColors.Goldenrod);
+            s.Deck.ShowApps(new Message.AppIcon(id, icon.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray()));
+        }
+        await s.Frames(100);
+        s.Sent.Clear();
+        Point Along(double by) => s.Find("apps") + (isUpright ^ angle == 90 ? new Point(angle == 90 ? -by * (isUpright ? 1 : 0) : 0, by) : angle == 90 ? new Point(-by, 0) : new Point(by, 0));
+        async Task Tap(double by)
+        {
+            s.Window.MouseDown(Along(by), MouseButton.Left);
+            await s.Frames(30);
+            s.Window.MouseUp(Along(by), MouseButton.Left);
+            await s.Frames(30);
+        }
+        uint[] Shown() => [.. s.Sent.OfType<Message.ShowWindow>().Select(m => m.Window)];
+        await Tap(-48); // in front already, and has no other window
+        await Tap(0);
+        await Tap(0);
+        await Tap(0);
+        await Tap(0);
+        await Tap(48);
+        await Tap(100); // past the last
+        Assert.Equal([201u, 202u, 203u, 201u, 301u], Shown());
+
+        s.Sent.Clear();
+        s.Window.MouseDown(Along(0), MouseButton.Left);
+        await s.Frames(420);
+        var towards = angle == 0 ? isUpright ? new Vector(-150, 0) : new Vector(0, -90) : isUpright ? new Vector(0, -150) : new Vector(90, 0);
+        for (var i = 1; i <= 10; i++)
+            s.Window.MouseMove(Along(0) + towards * i / 10);
+        await s.Frames(150);
+        await s.Shot($"apps-listed-{angle}-{isUpright}");
+        s.Window.MouseUp(Along(0) + towards, MouseButton.Left);
+        Assert.Single(Shown());
+        s.Window.MouseDown(Along(0), MouseButton.Left); // held and let go where it was
+        await s.Frames(420);
+        s.Window.MouseUp(Along(0), MouseButton.Left);
+        Assert.Single(Shown());
+
+        // More than fit.
+        s.Sent.Clear();
+        s.Deck.ShowApps(new Message.Apps(0, [.. Enumerable.Range(1, 30).Select(i => App(i, "One", "Two"))]));
+        await s.Frames(60);
+        await s.Shot($"apps-many-{angle}-{isUpright}");
+        s.Window.MouseDown(Along(60), MouseButton.Left);
+        for (var i = 60; i >= -60; i -= 10)
+        {
+            s.Window.MouseMove(Along(i));
+            await s.Frames(16);
+        }
+        await s.Frames(100); // at rest, so it doesn't glide on
+        s.Window.MouseUp(Along(-60), MouseButton.Left);
+        Assert.Empty(Shown());
+        await Tap(0);
+        var first = Assert.Single(Shown()) / 100;
+        await s.Shot($"apps-scrolled-{angle}-{isUpright}");
+        Assert.InRange(first, 4u, 12u);
+
+        // Nothing's sent while the settings cover it, or it's not in the layout.
+        s.Sent.Clear();
+        s.Model.ShowSettings(false);
+        s.Model.GoBack();
+        Assert.Equal([new Message.WatchApps(false), new Message.WatchApps(true)], s.Sent);
+        s.Settings.Portrait = s.Settings.Portrait.Showing(DeckGroup.Apps, false);
+        s.Settings.Landscape = s.Settings.Landscape.Showing(DeckGroup.Apps, false);
+        Assert.Equal(new Message.WatchApps(false), s.Sent[^1]);
+        s.Deck.SetStatus("DESK", true); // an earlier PC, which would hang up
+        s.Settings.Portrait = s.Settings.Portrait.Showing(DeckGroup.Apps, true);
+        s.Settings.Landscape = s.Settings.Landscape.Showing(DeckGroup.Apps, true);
+        Assert.Equal(3, s.Sent.Count);
+        await s.Frames(100);
+        await s.Shot($"apps-old-{angle}-{isUpright}");
+    });
+
+    [Theory, InlineData(0, false), InlineData(90, false), InlineData(90, true)]
+    public Task The_clipboard_history_takes_the_keyboards_place(int angle, bool isSplit) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Settings.Landscape = s.Settings.Landscape with { SplitKeyboard = isSplit };
+        var name = $"{angle}-{isSplit}";
+        var copied = new List<string>();
+        s.Deck.CopyRequested += copied.Add;
+        await s.Frames(500);
+        await s.Tap("clipboard");
+        await s.Frames(400);
+        await s.Shot($"clips-none-{name}");
+        Assert.Equal(isSplit, s.Deck.Find(isSplit ? "key4.9" : "key4.0") is not null);
+        s.Deck.SetStatus("DESK", true); // an earlier PC, which would hang up
+        Assert.Empty(s.Sent);
+        s.Deck.SetStatus("DESK", true, Viewing.None, hasApps: true, hasClips: true);
+        Assert.Equal([new Message.WatchClips(true)], s.Sent);
+        s.Deck.ShowClips(new Message.Clips(ClipsState.HistoryOff, []));
+        await s.Frames(60);
+        await s.Shot($"clips-off-{name}");
+        s.Deck.ShowClips(new Message.Clips(ClipsState.Ready, [Message.Clip.Of(1, "hello there"), new(2, true, "", false),
+            .. Enumerable.Range(3, 20).Select(i => Message.Clip.Of((ushort)i, $"Number {i}\n" + string.Concat(Enumerable.Repeat("which goes on ", i))))]));
+        using (var picture = new SkiaSharp.SKBitmap(300, 120))
+        {
+            picture.Erase(SkiaSharp.SKColors.Teal);
+            s.Deck.ShowClips(new Message.ClipPicture(2, picture.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 80).ToArray()));
+        }
+        await s.Frames(100);
+        await s.Shot($"clips-{name}");
+
+        // From the list's middle, up along the page.
+        Point Up(double by) => s.Find("clips") + (angle == 0 ? new Point(0, -by) : new Point(by, 0));
+        async Task Touch(double from, double to, int hold = 30)
+        {
+            s.Window.MouseDown(Up(from), MouseButton.Left);
+            await s.Frames(hold);
+            for (var i = 1; i <= 8 && from != to; i++)
+            {
+                s.Window.MouseMove(Up(from + (to - from) * i / 8));
+                await s.Frames(16);
+            }
+            await s.Frames(from == to ? 0 : 100); // at rest, so it doesn't glide on
+            s.Window.MouseUp(Up(to), MouseButton.Left);
+            await s.Frames(30);
+        }
+        s.Sent.Clear();
+        await Touch(-60, 60);
+        Assert.Empty(s.Sent); // it only scrolled
+        await s.Shot($"clips-scrolled-{name}");
+
+        await Touch(0, 0, hold: 450);
+        var asked = Assert.IsType<Message.ReadClip>(Assert.Single(s.Sent)).Id;
+        s.Deck.ShowClips(new Message.ClipText(asked, ClipPart.More, "one "));
+        s.Deck.ShowClips(new Message.ClipText((ushort)(asked + 1), ClipPart.Last, "another's"));
+        await s.Frames(30);
+        Assert.Empty(copied);
+        s.Deck.ShowClips(new Message.ClipText(asked, ClipPart.Last, "two"));
+        await s.Frames(60);
+        Assert.Equal(["one two"], copied);
+        await s.Shot($"clips-copied-{name}");
+        await Touch(-60, 200); // on, and back to the top
+        for (var i = 0; i < 4; i++)
+            await Touch(60, -100);
+
+        s.Sent.Clear();
+        s.Deck.ShowClips(new Message.Clips(ClipsState.Ready, [Message.Clip.Of(1, "hello there")]));
+        await s.Frames(30);
+        var top = 0.0;
+        while (s.Sent.Count == 0 && top < 170) // the first is near the top, however tall the list is
+            await Touch(top += 25, top);
+        Assert.Equal([new Message.PasteClip(1), new Message.WatchClips(false)], s.Sent);
+        Assert.Equal("hello there", s.Deck.Typed.Text);
+        Assert.False(s.Deck.HasClipsOpen);
+        await s.Frames(400);
+        Assert.NotNull(s.Deck.Find("key4.0"));
+
+        // Not while something covers it, nor while editing.
+        await s.Tap("clipboard");
+        s.Model.ShowSettings(false);
+        Assert.Equal(new Message.WatchClips(false), s.Sent[^1]);
+        s.Model.GoBack();
+        Assert.Equal(new Message.WatchClips(true), s.Sent[^1]);
+        s.Deck.Edit();
+        Assert.Equal(new Message.WatchClips(false), s.Sent[^1]);
+        s.Deck.EndEdit();
+        await s.Tap("clipboard");
+        Assert.Equal(new Message.WatchClips(false), s.Sent[^1]);
+    });
+
+    [Theory, InlineData(0, false), InlineData(90, false), InlineData(90, true)]
+    public Task A_radial_keyboard_types_from_two_circles(int angle, bool isSplit) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Model.EditedSide = angle == 0 ? 0 : 1;
+        s.Model.SideRadialKeyboard = true;
+        s.Model.SideSplitKeyboard = isSplit;
+        var name = $"{angle}-{isSplit}";
+        s.Deck.SetStatus("DESK", true);
+        await s.Frames(500);
+        await s.Shot($"radial-{name}");
+        foreach (var key in new[] { "inner1.5", "inner0.0", "outer1.0", "space0", "below0.1", "outer0.1", "inner1.2", "space1", "outer1.3" })
+            await s.Tap(key);
+        await s.Tap("inner0.0", hold: 450);
+        await s.Frames(300);
+        Assert.Equal(["h", "e", "y", " ", "W", "o", " ", ".", "3"], s.Sent.OfType<Message.Text>().Select(t => t.Value));
+        await s.Shot($"radial-typed-{name}");
+
+        // Slid onto the one that was meant.
+        s.Sent.Clear();
+        var (from, to) = (s.Find("inner0.1"), s.Find("inner0.2"));
+        s.Window.MouseDown(from, MouseButton.Left);
+        await SlideTo(s, from, to);
+        s.Window.MouseUp(to, MouseButton.Left);
+        Assert.Equal([new Message.Text("t")], s.Sent);
+
+        // Space, in the middle, still moves the caret.
+        s.Sent.Clear();
+        var space = s.Find("space1");
+        s.Window.MouseDown(space, MouseButton.Left);
+        await SlideTo(s, space, space - (angle == 0 ? new Point(60, 0) : new Point(0, 60)));
+        s.Window.MouseUp(space - (angle == 0 ? new Point(60, 0) : new Point(0, 60)), MouseButton.Left);
+        Assert.NotEmpty(s.Sent);
+        Assert.All(s.Sent, m => Assert.Equal(PcKey.Left, Assert.IsType<Message.Key>(m).Which));
+
+        // And Backspace opens its slider.
+        s.Sent.Clear();
+        var backspace = s.Find("below1.1");
+        var left = angle == 0 ? new Point(60, 0) : new Point(0, 60);
+        s.Window.MouseDown(backspace, MouseButton.Left);
+        await s.Frames(450);
+        await SlideTo(s, backspace, backspace - left);
+        await s.Frames(100);
+        Assert.True(s.Deck.Sliding!.Value.Words > 0);
+        await s.Shot($"radial-slide-{name}");
+        s.Window.MouseUp(backspace - left, MouseButton.Left);
+        await s.Frames(60);
+        Assert.Equal(1, Backspaces(s));
+
+        await s.Tap("below0.0");
+        await s.Frames(300);
+        await s.Shot($"radial-symbols-{name}");
+        s.Sent.Clear();
+        await s.Tap("inner0.0");
+        Assert.Equal([new Message.Text("1")], s.Sent);
+        await s.Tap("below0.1");
+        await s.Frames(300);
+        await s.Shot($"radial-more-{name}");
+        await s.Tap("above10.0"); // Fn
+        await s.Frames(300);
+        await s.Shot($"radial-function-{name}");
+        await s.Tap("above10.0");
+        await s.Tap("inner1.1");
+        Assert.Equal(new Message.Text("i"), s.Sent[^1]);
+        s.Model.SideNumberRow = true;
+        await s.Frames(500);
+        await s.Shot($"radial-numbers-{name}");
+        await s.Tap("above11.4");
+        Assert.Equal(new Message.Text("0"), s.Sent[^1]);
+    });
+
+    [Fact]
+    public Task A_split_keyboard_types_from_both_ends_in_landscape_only() => Run(async s =>
+    {
+        s.Settings.Portrait = s.Settings.Portrait with { SplitKeyboard = true }; // which has no switch for it
+        await s.Frames(400);
+        Assert.Null(s.Deck.Find("card.Keyboard.2"));
+        s.Settings.Portrait = s.Settings.Portrait with { SplitKeyboard = false };
+
+        s.Platform.Hold(90);
+        await s.Frames(400);
+        var together = s.Find("key4.9");
+        s.Model.ShowSettings(false);
+        s.Model.OpenPageCommand.Execute(SettingsPage.Layout);
+        s.Model.EditedSide = 0;
+        Assert.False(s.Model.SideCanSplit);
+        s.Model.EditedSide = 1;
+        Assert.True(s.Model.SideCanSplit);
+        s.Model.SideSplitKeyboard = true;
+        await s.Frames(200);
+        await s.Shot("split-settings");
+        s.Model.CloseSettingsCommand.Execute(null);
+        await s.Frames(500);
+        Assert.NotEqual(together, s.Find("key4.9"));
+        Assert.True(s.Find("key4.4").Y < s.Find("pad").Y && s.Find("pad").Y < s.Find("key4.5").Y); // turned, so down is along
+        await s.Shot("split");
+
+        await TypeTestQ(s); // the left's space
+        foreach (var key in new[] { "key1.space", "key4.9", "key3.8", "key1.3" })
+            await s.Tap(key);
+        Assert.Equal([" ", "p", "l", "."], s.Sent.OfType<Message.Text>().Select(m => m.Value));
+        await s.Frames(300);
+        await s.Shot("split-typed");
+
+        // Backspace's slider keeps to its half.
+        s.Sent.Clear();
+        var backspace = s.Find("key2.8");
+        s.Window.MouseDown(backspace, MouseButton.Left);
+        await s.Frames(450);
+        await SlideTo(s, backspace, backspace - new Point(0, 40));
+        await s.Frames(100);
+        Assert.InRange(s.Deck.Sliding!.Value.Words, 1, 3);
+        await s.Shot("split-slide");
+        s.Window.MouseUp(backspace - new Point(0, 40), MouseButton.Left);
+        await s.Frames(60);
+        Assert.Equal(1, Backspaces(s));
+
+        // Each half and the typed text can be moved by themselves, and the arrangement for when it's together stays.
+        await s.Frames(400);
+        await s.Tap("handle.Keyboard.2", hold: 600);
+        Assert.True(s.Deck.IsEditing);
+        await s.Frames(500);
+        await s.Shot("split-editing");
+        async Task<string?> Move(string id, Func<Point> where, string shot)
+        {
+            var (from, to) = (s.Find(id), where());
+            s.Window.MouseDown(from, MouseButton.Left);
+            await SlideTo(s, from, to);
+            await s.Frames(100);
+            await s.Shot(shot);
+            s.Window.MouseUp(to, MouseButton.Left);
+            await s.Frames(500);
+            return s.Settings.Landscape.SplitArrangement;
+        }
+        // Canvas (x, y) is at window (411 - y, x).
+        Assert.Equal("Keyboard|Typed,Pad,Buttons|KeyboardRight|Wheel", await Move("handle.Keyboard.2", () => s.Find("handle.Keyboard.2") - new Point(0, 90), "split-drag"));
+        Assert.Equal("Typed,Keyboard|Pad,Buttons|KeyboardRight|Wheel", await Move("handle.Typed", () => new(s.Find("handle.Typed").X, s.Find("handle.Keyboard").Y), "split-drag-typed"));
+        await s.Shot("split-moved");
+        await Move("handle.Keyboard", () => new(s.Find("handle.Keyboard").X, 890 - 100), "split-drag-left");
+        Assert.True(s.Find("card.Keyboard").Y > s.Find("card.Pad").Y);
+        await s.Shot("split-moved-left");
+        Assert.Null(s.Settings.Landscape.Arrangement);
+        await s.Tap("remove.Typed");
+        await s.Frames(400);
+        Assert.False(s.Settings.Landscape.ShowTyped);
+        await s.Shot("split-no-text");
+        await s.Tap("add.Typed");
+        await s.Frames(400);
+        Assert.NotNull(s.Deck.Find("card.Typed"));
+        s.Settings.Landscape = s.Settings.Landscape with { SplitArrangement = null };
+        await s.Frames(500);
+        await s.Tap("add.Apps");
+        await s.Frames(500);
+        await s.Shot("split-apps");
+        foreach (var group in new[] { "Pad", "Apps", "Buttons" })
+        {
+            await s.Tap($"remove.{group}");
+            await s.Frames(400);
+        }
+        await s.Shot("split-wheel");
+        await s.Tap("remove.Wheel");
+        await s.Frames(400);
+        await s.Shot("split-alone");
+        Assert.Null(s.Deck.Find("remove.Keyboard"));
+        await s.Tap("add.Pad");
+        await s.Frames(300);
+        await s.Tap("remove.Keyboard.2"); // both go
+        await s.Frames(400);
+        Assert.Null(s.Deck.Find("card.Keyboard"));
+        Assert.False(s.Settings.Landscape.Shows(DeckGroup.Keyboard));
+        Assert.True(s.Settings.Portrait.Shows(DeckGroup.Keyboard));
+    });
+
+    [Fact]
+    public Task Beside_a_radial_keyboard_things_only_go_where_they_are_shown() => Run(async s =>
+    {
+        s.Settings.Landscape = s.Settings.Landscape with { SplitKeyboard = true, RadialKeyboard = true };
+        s.Platform.Hold(90);
+        await s.Frames(600);
+        // Canvas (x, y) is at window (411 - y, x).
+        async Task Move(string id, Func<Point> where)
+        {
+            var (from, to) = (s.Find(id), where());
+            s.Window.MouseDown(from, MouseButton.Left);
+            await SlideTo(s, from, to);
+            await s.Frames(100);
+            s.Window.MouseUp(to, MouseButton.Left);
+            await s.Frames(500);
+        }
+        await Move("handle.Wheel", () => s.Find("handle.Keyboard.2") - new Point(40, 0));
+        Assert.DoesNotContain(s.Settings.Landscape.SplitArrangement?.Split('|') ?? [], l => l.Contains("Wheel") && l.Contains("Keyboard"));
+        var wheel = s.Find("card.Wheel").Y - s.Find("card.Keyboard.2").Y;
+        await Move("handle.Typed", () => new(s.Find("handle.Typed").X, s.Find("handle.Keyboard").Y));
+        Assert.StartsWith("Typed,Keyboard|", s.Settings.Landscape.SplitArrangement);
+        Assert.Equal(wheel, s.Find("card.Wheel").Y - s.Find("card.Keyboard.2").Y, 1.0); // which hasn't jumped to the pad
+        await s.Shot("split-radial-typed");
+    });
+
+    [Fact]
+    public Task Holding_the_profiles_button_and_sliding_switches() => Run(async s =>
+    {
+        s.Deck.SetStatus("DESK", true);
+        var button = s.Find("profiles");
+        async Task Slide(double by, string shot = "")
+        {
+            s.Window.MouseDown(button, MouseButton.Left);
+            await s.Frames(420);
+            await SlideTo(s, button, button + new Point(by, 0));
+            await s.Frames(220);
+            if (shot != "")
+                await s.Shot(shot);
+            s.Window.MouseUp(button + new Point(by, 0), MouseButton.Left);
+        }
+        await Slide(60, "switcher-one"); // nothing else to go to
+        Assert.Equal(0, s.Settings.ActiveProfile);
+        Assert.False(s.Model.IsSettingsOpen); // and holding isn't a tap
+
+        s.Settings.CopyProfile(0);
+        s.Settings.RenameProfile(1, "Couch");
+        s.Settings.Portrait = s.Settings.Portrait.Showing(DeckGroup.Keyboard, false);
+        await s.Frames(500);
+        await s.Shot("no-keyboard");
+        Assert.Null(s.Deck.Find("key4.0"));
+        s.Settings.CopyProfile(1);
+        s.Settings.RenameProfile(2, "Presentation mode");
+        s.Settings.Portrait = new LayoutSide().Showing(DeckGroup.Pad, false).Showing(DeckGroup.Wheel, false);
+        await s.Frames(500);
+        await s.Shot("no-pad");
+
+        await Slide(20); // not far enough
+        Assert.Equal(2, s.Settings.ActiveProfile);
+        await Slide(60, "switcher"); // round to the first
+        Assert.Equal(0, s.Settings.ActiveProfile);
+        await s.Frames(120);
+        await s.Shot("switching");
+        await s.Frames(500);
+        Assert.NotNull(s.Deck.Find("pad"));
+        await s.Tap("key4.0"); // everything's where it looks
+        Assert.Equal("q", s.Sent.OfType<Message.Text>().Last().Value);
+        await Slide(-60);
+        Assert.Equal(2, s.Settings.ActiveProfile);
+        await s.Frames(500);
+
+        // Moving things goes into this one alone.
+        var before = s.Settings.Profiles[0];
+        await s.Tap("swap");
+        await s.Tap("swap");
+        Assert.NotNull(s.Settings.Portrait.Arrangement);
+        Assert.Equal(before, s.Settings.Profiles[0]);
+
+        // Straight off it, without waiting; and an interruption switches nothing.
+        s.Window.MouseDown(button, MouseButton.Left);
+        await SlideTo(s, button, button + new Point(70, 0));
+        Assert.Equal(1, s.Deck.SwitchingTo);
+        s.Model.ShowSettings(false);
+        s.Window.MouseUp(button + new Point(70, 0), MouseButton.Left);
+        Assert.Equal(2, s.Settings.ActiveProfile);
+    });
+
     [Fact]
     public Task Swapping_takes_two_taps() => Run(async s =>
     {
         await s.Tap("swap");
-        Assert.Null(s.Settings.PortraitArrangement);
+        Assert.Null(s.Settings.Portrait.Arrangement);
         await s.Shot("swap-armed");
         await s.Tap("swap");
-        Assert.Equal("Keyboard|Pad,Wheel|Buttons", s.Settings.PortraitArrangement);
-        Assert.Null(s.Settings.LandscapeArrangement);
+        Assert.Equal("Keyboard|Pad,Wheel|Buttons", s.Settings.Portrait.Arrangement);
+        Assert.Null(s.Settings.Landscape.Arrangement);
         await s.Frames(180);
         await s.Shot("swap-midway");
         await s.Frames(400);
@@ -319,7 +926,7 @@ public sealed class DeckTests
         await s.Tap("swap");
         await s.Frames(2700);
         await s.Tap("swap");
-        Assert.Null(s.Settings.PortraitArrangement);
+        Assert.Null(s.Settings.Portrait.Arrangement);
     });
 
     [Fact]
@@ -339,14 +946,14 @@ public sealed class DeckTests
     public Task Settings_scroll_whichever_way_they_are_turned(int angle) => Run(async s =>
     {
         s.Window.Height = 420; // or it all fits
-        s.Model.IsEnteringAddress = true;
-        s.Model.ShowSettings(atPc: true);
+        s.Model.ShowSettings(atPc: false);
+        s.Model.OpenPageCommand.Execute(SettingsPage.Layout);
         s.Platform.Hold(angle);
         await s.Frames(600);
         var page = s.Window.GetVisualDescendants().OfType<SettingsView>().Single().GetVisualDescendants().OfType<ScrollViewer>().First(v => v.Name == "Page");
         Assert.Equal(0, page.Offset.Y); // turning alone leaves it where it was
         // Upward as the person sees it, starting on a button, which mustn't then be pressed.
-        var button = page.GetVisualDescendants().OfType<ToggleButton>().First(b => b.Content is "Enter an address instead");
+        var button = page.GetVisualDescendants().OfType<Button>().First(b => b.IsEffectivelyVisible && b.Content is "Add, remove or move containers");
         Point At(double up) => button.TranslatePoint(new Point(40, 20 - up), s.Window)!.Value;
         var points = Enumerable.Range(0, 20).Select(i => At(i * 10)).ToList(); // before it scrolls away
         s.Window.MouseDown(points[0], MouseButton.Left);
@@ -354,7 +961,8 @@ public sealed class DeckTests
         await s.Frames(100); // resting before it lifts, so it doesn't glide on
         s.Window.MouseUp(points[^1], MouseButton.Left);
         Assert.InRange(page.Offset.Y, 150, 200);
-        Assert.True(s.Model.IsEnteringAddress);
+        Assert.True(s.Model.IsSettingsOpen);
+        Assert.False(s.Deck.IsEditing);
     });
 
     [Fact]
@@ -389,13 +997,13 @@ public sealed class DeckTests
             if (i == 6)
                 await s.Shot("dragging");
         }
-        Assert.Null(s.Settings.LandscapeArrangement); // not until it's let go
+        Assert.Null(s.Settings.Landscape.Arrangement); // not until it's let go
         s.Window.MouseUp(to, MouseButton.Left);
-        Assert.Equal("Buttons|Keyboard|Pad|Wheel", s.Settings.LandscapeArrangement);
-        Assert.Null(s.Settings.PortraitArrangement);
+        Assert.Equal("Buttons|Keyboard|Pad|Wheel", s.Settings.Landscape.Arrangement);
+        Assert.Null(s.Settings.Portrait.Arrangement);
         await s.Frames(500);
         await s.Shot("landscape-three-columns");
-        s.Settings.LandscapeArrangement = "Buttons,Keyboard|Pad,Wheel";
+        s.Settings.Landscape = s.Settings.Landscape with { Arrangement = "Buttons,Keyboard|Pad,Wheel" };
         await s.Frames(500);
         await s.Shot("landscape-buttons-over-keyboard");
         Assert.Empty(s.Sent);
@@ -488,7 +1096,7 @@ public sealed class DeckTests
     [Fact]
     public Task The_wheel_scrolls_lying_down_too() => Run(async s =>
     {
-        s.Settings.PortraitArrangement = "Wheel|Buttons,Keyboard|Pad";
+        s.Settings.Portrait = s.Settings.Portrait with { Arrangement = "Wheel|Buttons,Keyboard|Pad" };
         await s.Frames(500);
         var right = s.Find("scroll") + new Point(130, 0);
         s.Window.MouseDown(right, MouseButton.Left);
@@ -497,11 +1105,11 @@ public sealed class DeckTests
         s.Window.MouseUp(right, MouseButton.Left);
         Assert.NotEmpty(s.Sent);
         Assert.All(s.Sent, m => Assert.True(Assert.IsType<Message.Wheel>(m).Dy < 0)); // down
-        s.Settings.PortraitArrangement = "Pad,Buttons|Keyboard,Wheel";
+        s.Settings.Portrait = s.Settings.Portrait with { Arrangement = "Pad,Buttons|Keyboard,Wheel" };
         await s.Frames(500);
         await s.Shot("portrait-beside");
         s.Platform.Hold(90);
-        s.Settings.LandscapeArrangement = "Keyboard,Wheel|Buttons,Pad";
+        s.Settings.Landscape = s.Settings.Landscape with { Arrangement = "Keyboard,Wheel|Buttons,Pad" };
         await s.Frames(600);
         await s.Shot("landscape-stacked");
     });
@@ -518,7 +1126,7 @@ public sealed class DeckTests
             await s.Frames(25);
         }
         s.Window.MouseUp(to, MouseButton.Left);
-        Assert.Equal("Pad|Buttons|Wheel,Keyboard", s.Settings.PortraitArrangement);
+        Assert.Equal("Pad|Buttons|Wheel,Keyboard", s.Settings.Portrait.Arrangement);
     });
 
     [Fact]

@@ -64,8 +64,8 @@ public sealed class TypedLine
             case Message.Text t:
                 Insert(t.Value);
                 return true;
-            case Message.Button { Down: true } b:
-                if (b.Which == MouseButton.Right)
+            case Message.ShowWindow or Message.Button { Down: true }:
+                if (message is Message.Button { Which: MouseButton.Right })
                     _clip = null; // its menu has Copy
                 var (wasStale, hadSelection) = (IsStale, HasSelection);
                 Select(0, 0);
@@ -99,6 +99,20 @@ public sealed class TypedLine
     }
 
     public void Clear() => (Text, Caret, LastKey, _isStale, Selected, Beyond) = ("", 0, null, false, 0, 0);
+
+    /// <summary>Something from the PC's clipboard history was pasted; null if only the PC knows what.</summary>
+    public void Paste(string? text)
+    {
+        _clip = text;
+        if (text is not null)
+        {
+            Insert(text);
+            return;
+        }
+        Select(0, 0);
+        LastKey = "Paste";
+        _isStale = true;
+    }
 
     /// <summary>What's now selected on the PC, back from the caret: characters here, and words before all of them.</summary>
     public void Select(int characters, int beyond) => (Selected, Beyond) = (characters, beyond);

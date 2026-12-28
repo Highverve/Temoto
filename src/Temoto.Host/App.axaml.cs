@@ -21,7 +21,7 @@ public sealed class App : Application
         {
             var settings = new HostSettings(Program.DataFolder);
             var certificate = Identity.LoadOrCreate(Path.Combine(Program.DataFolder, "identity.pfx"), "Temoto PC");
-            _server = new HostServer(certificate, settings, new WindowsInput(), Dns.GetHostName(), () => new ScreenView()) { AskToPair = AskAsync };
+            _server = new HostServer(certificate, settings, new WindowsInput(), Dns.GetHostName(), () => new ScreenView(), () => new OpenApps(), () => new ClipboardHistory()) { AskToPair = AskAsync };
             string? problem = null;
             try
             {

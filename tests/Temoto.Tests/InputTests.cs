@@ -207,43 +207,121 @@ public sealed class InputTests
         Assert.Equal([new Message.Move(4, 6), new Message.Button(MouseButton.Left, true), new Message.Move(5, 5)], batch);
     }
 
-    public static TheoryData<double, double, string> Arrangements()
+    /// <summary>Everything that dragging can get to, however many drags it takes.</summary>
+    private static List<string> Arrangements(bool isPortrait, bool hasApps, bool isSplit)
     {
-        var data = new TheoryData<double, double, string>();
-        foreach (var isPortrait in new[] { true, false })
+        if (isSplit)
         {
-            // Everything that dragging can get to, however many drags it takes.
-            List<string> found = [Arrangement.Write(Arrangement.Read(null, isPortrait))];
-            for (var i = 0; i < found.Count; i++)
-                found.AddRange(Enum.GetValues<DeckGroup>().SelectMany(g => Arrangement.Moves(found[i], g, isPortrait)).Distinct().Except(found).ToList());
-            found.ForEach(a => data.Add(isPortrait ? 411 : 890, isPortrait ? 890 : 411, a));
+            // Far too many for all of them: a long wander through them instead, the same every time.
+            var random = new Random(1);
+            List<string> some = [Arrangement.Split(hasApps ? Arrangement.With(null, DeckGroup.Apps, isPortrait: false) : null)];
+            while (some.Count < 500)
+            {
+                var all = Enum.GetValues<DeckGroup>().Where(g => hasApps || g != DeckGroup.Apps).ToList();
+                var moves = Arrangement.Moves(some[^1], all[random.Next(all.Count)], isPortrait: false, isSplit: true);
+                some.Add(moves[random.Next(moves.Count)]);
+            }
+            return [.. some.Distinct()];
         }
-        return data;
+        List<string> found = [Arrangement.Write(Arrangement.Read(hasApps ? Arrangement.With(null, DeckGroup.Apps, isPortrait) : null, isPortrait))];
+        var groups = Enum.GetValues<DeckGroup>().Where(g => g <= (hasApps ? DeckGroup.Apps : DeckGroup.Wheel)).ToList();
+        HashSet<string> known = [.. found];
+        for (var i = 0; i < found.Count; i++)
+            found.AddRange(groups.SelectMany(g => Arrangement.Moves(found[i], g, isPortrait)).Where(known.Add).ToList());
+        return found;
     }
 
-    [Theory, MemberData(nameof(Arrangements))]
-    public void Nothing_overlaps_or_leaves_its_card(double width, double height, string arrangement)
+    /// <summary>With every number of things hidden or not, and while editing.</summary>
+    [Theory, InlineData(true, false), InlineData(false, false), InlineData(true, true), InlineData(false, true), InlineData(false, false, true), InlineData(false, true, true),
+        InlineData(true, true, false, true), InlineData(false, true, false, true), InlineData(false, true, true, true),
+        InlineData(true, true, false, false, true), InlineData(false, true, true, false, true), InlineData(false, true, true, true, true)]
+    public void Whatever_is_shown_wherever_it_fits_and_fills_the_space(bool isPortrait, bool hasApps, bool isSplit = false, bool isRadial = false, bool hasClips = false)
     {
-        foreach (var layer in Enum.GetValues<Layer>())
+        var (width, height) = isPortrait ? (411.0, 890.0) : (890.0, 411.0);
+        var inside = new Rect(0, 30, width, height - 30);
+        var groups = Enum.GetValues<DeckGroup>().Where(g => g <= (hasApps ? DeckGroup.Apps : DeckGroup.Wheel)).ToList();
+        var rows = Enum.GetValues<Layer>().Select(l => KeyboardLayers.Rows(l, true)).ToList();
+        var circles = Enum.GetValues<Layer>().Select(l => isRadial ? KeyboardLayers.Radial(l, true) : null).ToList();
+        var arrangements = Arrangements(isPortrait, hasApps, isSplit);
+        Assert.True(arrangements.Count > 50);
+        // Not every core: the tests beside it have time limits.
+        Parallel.ForEach(arrangements, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, arrangement =>
         {
-            var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, 0.5, KeyboardLayers.Rows(layer, true), true, true, true));
-            Assert.Equal(all.Count, all.Select(p => p.Id).Distinct().Count());
-            Assert.All(all, p => Assert.True(new Rect(0, 30, width, height - 30).Contains(p.Bounds), p.Id));
-            var cards = all.Where(p => p.Part == Part.Card).ToList();
-            var places = all.Except(cards).ToList();
-            Assert.Equal(4, cards.Count);
-            foreach (var card in cards)
-                Assert.All(places, p => Assert.True(p.Group == card.Group ? card.Bounds.Contains(p.Bounds) : !card.Bounds.Deflate(0.1).Intersects(p.Bounds), $"{p.Id} and {card.Id}"));
-            foreach (var a in places)
-                Assert.All(places.Where(b => b.Id != a.Id), b => Assert.False(a.Bounds.Deflate(0.1).Intersects(b.Bounds), $"{a.Id} and {b.Id}"));
-            Assert.All(places, p => Assert.True(p.Bounds.Width >= 14 && p.Bounds.Height >= 14, $"{p.Id} is {p.Bounds.Size}"));
-        }
+            for (var hidden = 0; hidden < (1 << groups.Count) - 1; hidden++)
+            foreach (var (layer, radial) in (hidden == 0 ? rows : [rows[0]]).Zip(circles))
+            foreach (var isEditing in new[] { false, true })
+            foreach (var share in isSplit ? new[] { 0.3, 0.5, 0.7 } : [0.5])
+            {
+                bool Shows(DeckGroup g) => groups.Contains(g) && (hidden & 1 << (int)g) == 0;
+                var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, share, layer, true, true, true, Shows, isEditing, isSplit, radial, hasClips));
+                string Why(string what) => $"{what}: {arrangement} without {hidden:b5}, editing {isEditing}";
+                void Check(bool isRight, Func<string> what) { if (!isRight) Assert.Fail(Why(what())); }
+                Check(all.Select(p => p.Id).Distinct().Count() == all.Count, () => "twice the same");
+                foreach (var p in all)
+                {
+                    Check(inside.Contains(p.Bounds), () => $"{p.Id} is outside at {p.Bounds}");
+                    Check(!p.IsRound || p.Key!.Kind == KeyKind.Space || p.Bounds.Width >= 24, () => $"{p.Id} is {p.Bounds.Size}");
+                    Check(p.Bounds.Width >= 14 && p.Bounds.Height >= 14, () => $"{p.Id} is {p.Bounds.Size}");
+                }
+                var cards = all.Where(p => p.Part == Part.Card).ToList();
+                Check(cards.Select(c => c.Group!.Value).Order().SequenceEqual(groups.Where(Shows).SelectMany(g => isSplit && g == DeckGroup.Keyboard ? [g, DeckGroup.KeyboardRight, DeckGroup.Typed] : new[] { g }).Order()), () => "not the right cards");
+                var places = all.Where(p => p.Part is not (Part.Card or Part.RemoveButton or Part.Dial)).ToList();
+                foreach (var card in cards)
+                foreach (var p in places)
+                    Check(p.Group == card.Group && p.Part != Part.AddButton ? card.Bounds.Contains(p.Bounds) : !card.Bounds.Deflate(0.1).Intersects(p.Bounds), () => $"{p.Id} and {card.Id}");
+                for (var i = 0; i < places.Count; i++)
+                for (var j = 0; j < i; j++)
+                    Check(places[i].IsRound && places[j].IsRound ? ((Vector)(places[i].Bounds.Center - places[j].Bounds.Center)).Length >= (places[i].Bounds.Width + places[j].Bounds.Width) / 2
+                        : !places[i].Bounds.Deflate(0.1).Intersects(places[j].Bounds), () => $"{places[i].Id} and {places[j].Id}");
+                if (!Shows(DeckGroup.Pad))
+                    continue;
+                var union = cards.Select(c => c.Bounds).Aggregate((a, b) => a.Union(b));
+                Check(isPortrait ? union.Height > 760 : union.Width > 870, () => $"only {union}");
+            }
+        });
     }
 
     [Theory]
     [InlineData(null, true, "Keyboard|Pad,Wheel|Buttons"), InlineData("Wheel,Keyboard|Pad|Buttons", true, "Pad|Buttons|Wheel,Keyboard")]
     [InlineData(null, false, "Wheel|Pad,Buttons|Keyboard"), InlineData("Buttons|Keyboard,Wheel|Pad", false, "Pad|Keyboard,Wheel|Buttons")]
     public void Swapping_changes_sides(string? from, bool isPortrait, string to) => Assert.Equal(to, Arrangement.Swap(from, isPortrait));
+
+    [Theory]
+    [InlineData(null, "Keyboard|Typed,Pad,Buttons|Wheel|KeyboardRight"), InlineData("Pad,Buttons|Wheel,Keyboard", "Keyboard|Typed,Pad,Buttons|Wheel|KeyboardRight")]
+    [InlineData("Wheel,Pad,Buttons|Keyboard", "Typed,Keyboard|Wheel,Pad,Buttons|KeyboardRight")]
+    public void Splitting_the_keyboard_puts_half_at_each_end(string? from, string to)
+    {
+        Assert.Equal(to, Arrangement.Split(from));
+        Assert.Equal(to, Arrangement.Write(Arrangement.Read(to, isPortrait: false, isSplit: true)));
+        Assert.Equal(Arrangement.DefaultLandscape, Arrangement.Write(Arrangement.Read(to, isPortrait: false))); // never in the other
+    }
+
+    [Fact]
+    public void The_typed_text_is_never_left_in_a_column_by_itself()
+    {
+        const string from = "Typed,Keyboard|Pad,Buttons|Wheel|KeyboardRight";
+        foreach (var group in Enum.GetValues<DeckGroup>().Where(g => g != DeckGroup.Apps))
+        {
+            var moves = Arrangement.Moves(from, group, isPortrait: false, isSplit: true);
+            Assert.Contains(from, moves); // back where it was
+            Assert.All(moves, m => Assert.DoesNotContain("Typed", m.Split('|')));
+        }
+        Assert.Contains("Typed,Pad,Buttons|Wheel|KeyboardRight|Keyboard", Arrangement.Moves(from, DeckGroup.Keyboard, false, true));
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public void The_typed_text_goes_over_a_radial_half_only_if_it_leaves_room(bool hasNumbers)
+    {
+        var places = DeckLayout.Compute(new(890, 411), new(0, 30, 0, 0), new DeckOptions("Typed,Keyboard|Pad,Buttons|Wheel|KeyboardRight", 0.5,
+            KeyboardLayers.Rows(Layer.Letters, hasNumbers), true, true, Split: true, Radial: KeyboardLayers.Radial(Layer.Letters, hasNumbers)));
+        Rect Of(string id) => places.Single(p => p.Id == id).Bounds;
+        Assert.Equal(Of(hasNumbers ? "card.Pad" : "card.Keyboard").X, Of("card.Typed").X);
+        Assert.InRange(Of("outer0.0").Width, 24, 60);
+    }
+
+    [Fact]
+    public void Swapping_a_split_keyboard_leaves_each_half_to_its_hand() =>
+        Assert.Equal("Keyboard|Wheel|Pad,Buttons|Typed,KeyboardRight", Arrangement.Swap("Typed,Keyboard|Pad,Buttons|Wheel|KeyboardRight", false, isSplit: true));
 
     [Theory, InlineData("Pad,Pad|Keyboard"), InlineData("nonsense"), InlineData("Keyboard|Pad"), InlineData("||"), InlineData("Pad,Buttons,Keyboard"), InlineData("Pad,Wheel|Buttons|Keyboard,Wheel")]
     public void A_broken_arrangement_is_the_usual_one(string text) =>
@@ -273,10 +351,125 @@ public sealed class InputTests
         using var folder = new TempFolder();
         File.WriteAllText(Path.Combine(folder.Path, "settings.json"), """{ "IsSwapped": true, "KeyboardShare": 60 }""");
         using var store = new SettingsStore(folder.Path);
-        Assert.Equal("Keyboard|Pad,Wheel|Buttons", store.Current.PortraitArrangement);
-        Assert.Equal(60, store.Current.LandscapeKeyboardShare);
+        Assert.Equal("Keyboard|Pad,Wheel|Buttons", store.Current.Portrait.Arrangement);
+        Assert.Equal(60, store.Current.Landscape.KeyboardShare);
         store.Save();
         Assert.DoesNotContain("IsSwapped", File.ReadAllText(Path.Combine(folder.Path, "settings.json")));
+    }
+
+    [Fact]
+    public void Settings_from_before_profiles_become_the_first_one()
+    {
+        using var folder = new TempFolder();
+        var file = Path.Combine(folder.Path, "settings.json");
+        File.WriteAllText(file, """
+            { "PortraitArrangement": "Keyboard|Pad,Wheel|Buttons", "LandscapeArrangement": "Buttons|Keyboard|Pad|Wheel", "PortraitKeyboardShare": 55,
+              "LandscapeKeyboardShare": 45, "NumberRow": true, "ShowTyped": false, "PointerSpeed": 1.7 }
+            """);
+        LayoutProfile first;
+        using (var store = new SettingsStore(folder.Path))
+        {
+            first = Assert.Single(store.Current.Profiles);
+            Assert.Equal(new LayoutSide { Arrangement = "Keyboard|Pad,Wheel|Buttons", KeyboardShare = 55, NumberRow = true, ShowTyped = false }, first.Portrait);
+            Assert.Equal(new LayoutSide { Arrangement = "Buttons|Keyboard|Pad|Wheel", KeyboardShare = 45, NumberRow = true, ShowTyped = false }, first.Landscape);
+            store.Current.CopyProfile(0);
+            store.Current.Portrait = store.Current.Portrait.Showing(DeckGroup.Wheel, false);
+        }
+        Assert.DoesNotContain("PortraitArrangement", File.ReadAllText(file));
+        using var again = new SettingsStore(folder.Path);
+        Assert.Equal((2, 1, 1.7), (again.Current.Profiles.Count, again.Current.ActiveProfile, again.Current.PointerSpeed));
+        Assert.Equal(first, again.Current.Profiles[0]); // a change goes only into the one in use
+        Assert.False(again.Current.Portrait.Shows(DeckGroup.Wheel));
+        Assert.True(again.Current.Landscape.Shows(DeckGroup.Wheel));
+    }
+
+    [Theory, InlineData("""{ "Profiles": [], "ActiveProfile": 4 }"""), InlineData("""{ "Profiles": null }"""), InlineData("""{ "ActiveProfile": -3 }""")]
+    public void There_is_always_a_profile(string json)
+    {
+        using var folder = new TempFolder();
+        File.WriteAllText(Path.Combine(folder.Path, "settings.json"), json);
+        using var store = new SettingsStore(folder.Path);
+        Assert.Equal("Default", store.Current.Layout.Name);
+        store.Current.DeleteProfile(0);
+        Assert.Single(store.Current.Profiles);
+    }
+
+    [Fact]
+    public void Profiles_are_copied_named_moved_and_deleted()
+    {
+        var settings = new ClientSettings();
+        string All() => string.Join(' ', settings.Profiles.Select((p, i) => i == settings.ActiveProfile ? $"[{p.Name}]" : p.Name));
+        settings.CopyProfile(0);
+        Assert.Equal("Default [Default 2]", All());
+        settings.CopyProfile(1);
+        Assert.Equal("Default Default 2 [Default 3]", All());
+        settings.RenameProfile(1, "  Couch ");
+        settings.RenameProfile(2, "couch"); // taken
+        Assert.Equal("Default Couch [couch 2]", All());
+        settings.RenameProfile(1, "   ");
+        settings.RenameProfile(1, "Couch"); // its own is fine
+        settings.MoveProfile(2, 0);
+        Assert.Equal("[couch 2] Default Couch", All());
+        settings.MoveProfile(1, 2);
+        Assert.Equal("[couch 2] Couch Default", All());
+        settings.MoveProfile(0, 1);
+        Assert.Equal("Couch [couch 2] Default", All());
+        Assert.Equal((0, 2), (settings.ProfileBeside(-1), settings.ProfileBeside(1)));
+        settings.DeleteProfile(0);
+        Assert.Equal("[couch 2] Default", All());
+        Assert.Equal((1, 1), (settings.ProfileBeside(-1), settings.ProfileBeside(1)));
+        settings.UseProfile(1);
+        settings.DeleteProfile(1);
+        Assert.Equal("[couch 2]", All());
+        settings.RenameProfile(0, "A name of twenty let");
+        settings.CopyProfile(0);
+        Assert.All(settings.Profiles, p => Assert.InRange(p.Name.Length, 1, ClientSettings.LongestName));
+        Assert.NotEqual(settings.Profiles[0].Name, settings.Profiles[1].Name);
+    }
+
+    [Fact]
+    public void A_radial_keyboard_has_all_the_keys()
+    {
+        foreach (var layer in Enum.GetValues<Layer>())
+        {
+            var radial = KeyboardLayers.Radial(layer, false);
+            var keys = radial.SelectMany(h => h.Above.SelectMany(r => r).Concat(h.Inner).Concat(h.Outer).Concat(h.Below)).ToList();
+            var usual = KeyboardLayers.Rows(layer, false).SelectMany(r => r).Where(k => k.Kind != KeyKind.Space).ToList();
+            string[] left = layer == Layer.MoreSymbols ? ["¶", "∆"] : [];
+            Assert.Empty(usual.Select(k => (k.Kind, k.Label, k.Pc, k.Target)).Except(keys.Select(k => (k.Kind, k.Label, k.Pc, k.Target))).Where(k => !left.Contains(k.Label) && !(layer == Layer.Symbols && k.Label == "_")));
+            Assert.Equal(keys.Count(k => k.Kind == KeyKind.Character), keys.Where(k => k.Kind == KeyKind.Character).DistinctBy(k => k.Label).Count());
+        }
+        Assert.Equal("etaoinsrhldu".Order(), KeyboardLayers.Radial(Layer.Letters, false).SelectMany(h => h.Inner).Select(k => k.Label[0]).Order());
+        Assert.Equal("é", KeyboardLayers.Radial(Layer.Letters, false)[0].Inner[0].Alternates[1]); // e, still with its accents
+    }
+
+    [Fact]
+    public void Splitting_keeps_every_key_and_gives_each_thumb_half()
+    {
+        foreach (var layer in Enum.GetValues<Layer>())
+        foreach (var row in KeyboardLayers.Rows(layer, true))
+        {
+            var (left, right) = KeyboardLayers.Split(row);
+            Assert.Equal(row.Where(k => k.Kind != KeyKind.Space).Select(k => (k.Kind, k.Label, k.Pc, k.Target)),
+                left.Concat(right).Where(k => k.Kind != KeyKind.Space).Select(k => (k.Kind, k.Label, k.Pc, k.Target)));
+            Assert.Equal(row.Any(k => k.Kind == KeyKind.Space) ? 2 : 0, left.Concat(right).Count(k => k.Kind == KeyKind.Space));
+            Assert.Equal(5, left.Sum(k => k.Width), 6);
+            Assert.InRange(right.Sum(k => k.Width), 4, 5.000001);
+            Assert.All(left.Concat(right), k => Assert.InRange(k.Width, 1, 2.500001));
+        }
+    }
+
+    [Theory]
+    [InlineData(null, true, "Pad,Wheel|Buttons|Apps|Keyboard"), InlineData("Keyboard|Pad,Wheel|Buttons", true, "Apps|Keyboard|Pad,Wheel|Buttons")]
+    [InlineData(null, false, "Keyboard,Apps|Pad,Buttons|Wheel"), InlineData("Buttons,Keyboard|Pad|Wheel", false, "Buttons,Keyboard|Pad|Wheel|Apps")]
+    public void Apps_come_in_by_the_keyboard_once(string? from, bool isPortrait, string to)
+    {
+        var with = Arrangement.With(from, DeckGroup.Apps, isPortrait);
+        Assert.Equal(to, with);
+        Assert.Equal(to, Arrangement.With(with, DeckGroup.Apps, isPortrait));
+        Assert.Equal(to, Arrangement.Write(Arrangement.Read(to, isPortrait)));
+        Assert.False(new LayoutSide { Arrangement = from }.Shows(DeckGroup.Apps));
+        Assert.True(new LayoutSide { Arrangement = to }.Shows(DeckGroup.Apps));
     }
 
     private static TypedLine After(params Message[] messages)

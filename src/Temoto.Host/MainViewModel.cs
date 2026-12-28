@@ -51,6 +51,18 @@ public sealed partial class MainViewModel : ObservableObject
         set => _settings.AllowView = value;
     }
 
+    public bool AllowApps
+    {
+        get => _settings.AllowApps;
+        set => _settings.AllowApps = value;
+    }
+
+    public bool AllowClips
+    {
+        get => _settings.AllowClips;
+        set => _settings.AllowClips = value;
+    }
+
     public bool StartWithWindows
     {
         get

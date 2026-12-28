@@ -19,7 +19,7 @@ public sealed record ThemeOption(string Name, IBrush Background, IBrush Accent);
 /// <summary>An accent to pick; a null <paramref name="Value"/> is the theme's own.</summary>
 public sealed record AccentOption(string? Value, IBrush Brush, string Label);
 
-public enum SettingsPage { Home, Pc, Look, Layout, Keyboard, Mouse, About }
+public enum SettingsPage { Home, Pc, Look, Profiles, Layout, Keyboard, Mouse, About }
 
 /// <summary>A page's row on the settings' first page.</summary>
 public sealed record PageRow(SettingsPage Page, string Title, string Detail, Geometry Icon);
@@ -49,6 +49,7 @@ public sealed partial class MainViewModel : ObservableObject
                 OnPropertyChanged(e.PropertyName == nameof(ClientSettings.Theme) ? nameof(SelectedTheme) : nameof(SelectedAccent));
         };
         RefreshPcs();
+        InitializeProfiles();
         if (settings.KnownPcs.Count == 0)
             ShowSettings(atPc: true);
     }
@@ -60,8 +61,9 @@ public sealed partial class MainViewModel : ObservableObject
     [
         new(SettingsPage.Pc, "PC", "Connect, pair or forget", Icons.Shape(Icon.Computer)),
         new(SettingsPage.Look, "Look", "Light or dark, theme, accent and background", Icons.Shape(Icon.Palette)),
-        new(SettingsPage.Layout, "Layout", "Orientation, sizes and drag handles", Icons.Shape(Icon.Layout)),
-        new(SettingsPage.Keyboard, "Keyboard", "Typed text, number row and vibration", Icons.Shape(Icon.Keyboard)),
+        new(SettingsPage.Profiles, "Profiles", "Layouts to switch between", Icons.Shape(Icon.Profiles)),
+        new(SettingsPage.Layout, "Layout", "What's in it, sizes and orientation", Icons.Shape(Icon.Layout)),
+        new(SettingsPage.Keyboard, "Keyboard", "Letters, vibration and Backspace", Icons.Shape(Icon.Keyboard)),
         new(SettingsPage.Mouse, "Mouse", "Speed, scrolling and tapping", Icons.Shape(Icon.Mouse)),
         new(SettingsPage.About, "About", "Version and what went wrong", Icons.Shape(Icon.Info)),
     ];
@@ -73,7 +75,6 @@ public sealed partial class MainViewModel : ObservableObject
     public IReadOnlyList<AccentOption> Accents { get; } =
         [new(null, Brushes.Transparent, "Auto"), .. Palette.Accents.Select(c => new AccentOption($"#{c.R:X2}{c.G:X2}{c.B:X2}", new SolidColorBrush(c), ""))];
     public IReadOnlyList<BackdropKind> Backdrops { get; } = Enum.GetValues<BackdropKind>();
-    public IReadOnlyList<string> AddressKeys { get; } = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"];
 
     public ThemeOption? SelectedTheme
     {
@@ -105,7 +106,7 @@ public sealed partial class MainViewModel : ObservableObject
     public partial SettingsPage Page { get; set; }
 
     public bool IsHome => Page == SettingsPage.Home;
-    public string PageTitle => Pages.FirstOrDefault(p => p.Page == Page)?.Title ?? "Settings";
+    public string PageTitle => _entry is { } entry ? entry.Title : Pages.FirstOrDefault(p => p.Page == Page)?.Title ?? "Settings";
     public string Version { get; } = $"Temoto {typeof(MainViewModel).Assembly.GetName().Version?.ToString(3)}";
 
     /// <summary>The last crash, or null.</summary>
@@ -115,8 +116,12 @@ public sealed partial class MainViewModel : ObservableObject
     [ObservableProperty]
     public partial string RecentStops { get; private set; } = "";
 
+    /// <summary>The settings are about to cover the deck.</summary>
+    public event Action? SettingsRequested;
+
     public void ShowSettings(bool atPc)
     {
+        SettingsRequested?.Invoke();
         Page = atPc ? SettingsPage.Pc : SettingsPage.Home;
         IsSettingsOpen = true;
     }
@@ -125,7 +130,9 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand]
     public void GoBack()
     {
-        if (IsHome)
+        if (IsTyping)
+            CancelEntry();
+        else if (IsHome)
             CloseSettings();
         else
             Page = SettingsPage.Home;
@@ -136,6 +143,10 @@ public sealed partial class MainViewModel : ObservableObject
 
     partial void OnPageChanged(SettingsPage value)
     {
+        Ask(null);
+        Open(null);
+        if (value == SettingsPage.Layout)
+            EditedSide = IsLandscape ? 1 : 0;
         if (value != SettingsPage.About)
             return;
         Crash = CrashLog.Read();
@@ -149,13 +160,6 @@ public sealed partial class MainViewModel : ObservableObject
         CrashLog.Clear();
         Crash = null;
     }
-
-    [ObservableProperty]
-    public partial bool IsEnteringAddress { get; set; }
-
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ConnectToAddressCommand))]
-    public partial string Address { get; set; } = "";
 
     public LinkStatus Status => _link.Status;
     public bool IsConnected => Status.State == LinkState.Connected;
@@ -183,6 +187,8 @@ public sealed partial class MainViewModel : ObservableObject
         _closeOnceConnected = false;
         _search?.Cancel();
         _search = null;
+        Ask(null);
+        Open(null);
         if (!value)
             return;
         _search = new CancellationTokenSource();
@@ -242,13 +248,6 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void ResetLayout()
-    {
-        (Settings.PortraitArrangement, Settings.LandscapeArrangement) = (null, null);
-        (Settings.PortraitKeyboardShare, Settings.LandscapeKeyboardShare) = (50, 50);
-    }
-
-    [RelayCommand]
     private void CloseSettings() => IsSettingsOpen = false;
 
     [RelayCommand]
@@ -271,22 +270,4 @@ public sealed partial class MainViewModel : ObservableObject
 
     [RelayCommand]
     private void CancelPairing() => _link.Pause();
-
-    [RelayCommand]
-    private void TypeAddress(string key)
-    {
-        if (key != "⌫")
-            Address = Address.Length < 15 ? Address + key : Address;
-        else if (Address.Length > 0)
-            Address = Address[..^1];
-    }
-
-    private bool IsAddress => Address.Split('.') is { Length: 4 } parts && parts.All(p => byte.TryParse(p, out _));
-
-    [RelayCommand(CanExecute = nameof(IsAddress))]
-    private void ConnectToAddress()
-    {
-        _closeOnceConnected = true;
-        _link.Pair(Address, Discovery.TcpPort, null);
-    }
 }

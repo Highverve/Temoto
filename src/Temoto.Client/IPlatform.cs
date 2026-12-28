@@ -16,6 +16,12 @@ public interface IPlatform
     Thickness SafeInsets { get; }
     event Action? SafeInsetsChanged;
 
+    /// <summary>How the window itself is turned.</summary>
+    int WindowAngle => 0;
+
+    /// <summary>Turns the window itself so that what's now shown at this angle in it is upright at 0, as Android's keyboard always is; null puts it back.</summary>
+    void TurnWindow(int? angle) { }
+
     /// <summary>When and why the app was last stopped, as far as the device tells, newest first.</summary>
     IReadOnlyList<string> RecentStops() => [];
 

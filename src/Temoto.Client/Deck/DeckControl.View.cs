@@ -50,6 +50,8 @@ public sealed partial class DeckControl
         {
             field = value;
             Watch();
+            WatchApps();
+            WatchClips();
         }
     }
 

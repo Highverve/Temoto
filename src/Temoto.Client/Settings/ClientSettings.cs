@@ -14,18 +14,7 @@ public sealed record KnownPc(string Fingerprint, string Name, string Host, int P
 public sealed partial class ClientSettings : ObservableObject
 {
     [ObservableProperty] public partial OrientationMode Orientation { get; set; }
-    /// <summary>Where the groups are, each way up (<see cref="Deck.Arrangement"/>); null for the usual.</summary>
-    [ObservableProperty] public partial string? PortraitArrangement { get; set; }
-    [ObservableProperty] public partial string? LandscapeArrangement { get; set; }
-    /// <summary>The keyboard's share of the space, in percent.</summary>
-    [ObservableProperty] public partial double PortraitKeyboardShare { get; set; } = 50;
-    [ObservableProperty] public partial double LandscapeKeyboardShare { get; set; } = 50;
     [ObservableProperty] public partial bool DragHandles { get; set; } = true;
-    [ObservableProperty] public partial bool ShowTyped { get; set; } = true;
-
-    /// <summary>From 0.1, one of each for both ways up; read once, then gone from the file.</summary>
-    public bool? IsSwapped { get; set; }
-    public double? KeyboardShare { get; set; }
 
     /// <summary>Brings settings from an earlier version up to date.</summary>
     internal void Upgrade()
@@ -39,18 +28,10 @@ public sealed partial class ClientSettings : ObservableObject
             _ => BackdropKind.None,
         };
         Theme = Theme switch { "Bokeh" => "Orchid", "Aurora" => "Polar", _ => Theme };
-        if (IsSwapped == true)
-        {
-            PortraitArrangement = Deck.Arrangement.Swap(null, isPortrait: true);
-            LandscapeArrangement = Deck.Arrangement.Swap(null, isPortrait: false);
-        }
-        if (KeyboardShare is { } share)
-            PortraitKeyboardShare = LandscapeKeyboardShare = share;
-        (IsSwapped, KeyboardShare) = (null, null);
+        UpgradeLayout();
     }
     [ObservableProperty] public partial bool KeepScreenOn { get; set; } = true;
 
-    [ObservableProperty] public partial bool NumberRow { get; set; }
     [ObservableProperty] public partial bool KeyPreview { get; set; } = true;
     [ObservableProperty] public partial bool Haptics { get; set; } = true;
     /// <summary>Holding Backspace opens a slider over words, instead of repeating it.</summary>

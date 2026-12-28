@@ -6,6 +6,12 @@ namespace Temoto.Protocol;
 /// <summary>How a PC can show its screen, by its version: not at all, the mouse's surroundings with its pointer, those and where on the screen they are, or that with the pointer apart.</summary>
 public enum Viewing : byte { None, Centered, Placed, Pointed }
 
+/// <summary>Whether the clipboard's history can be shown: it's off in Temoto, or in Windows, or Windows won't give it right now.</summary>
+public enum ClipsState : byte { Ready, TurnedOff, HistoryOff, Unavailable }
+
+/// <summary>Whether there's more of a text to come. Refused is all there is if it's gone or too long.</summary>
+public enum ClipPart : byte { More, Last, Refused }
+
 /// <summary>Everything that crosses the connection. On the wire: length (u16, of what follows), type (u8), payload; little-endian.</summary>
 public abstract record Message
 {
@@ -35,14 +41,24 @@ public abstract record Message
     {
         public bool IsNothing => Width == 0 || Height == 0;
     }
+    /// <summary>Asks for the open apps, and any change to them, until told otherwise.</summary>
+    public sealed record WatchApps(bool On) : Message;
+    /// <summary>Brings a window from the <see cref="Apps"/> to the front.</summary>
+    public sealed record ShowWindow(uint Window) : Message;
+    /// <summary>Asks for the clipboard's history, and any change to it, until told otherwise.</summary>
+    public sealed record WatchClips(bool On) : Message;
+    /// <summary>Pastes one of the <see cref="Clips"/> where the PC's caret is.</summary>
+    public sealed record PasteClip(ushort Id) : Message;
+    /// <summary>Asks for all of a text among the <see cref="Clips"/>.</summary>
+    public sealed record ReadClip(ushort Id) : Message;
     /// <summary>A picture arrived: there's room for another.</summary>
     public sealed record Seen : Message;
 
     // PC to phone
     /// <param name="Viewing">Whether it knows <see cref="Watch"/>; earlier versions hang up on it. Said once paired, here or in the <see cref="PairResult"/>.</param>
-    public sealed record Welcome(byte Version, bool Paired, string PcName, Viewing Viewing = Viewing.None) : Message;
+    public sealed record Welcome(byte Version, bool Paired, string PcName, Viewing Viewing = Viewing.None, bool HasApps = false, bool HasClips = false) : Message;
     public sealed record PairNonce(byte[] Nonce) : Message;
-    public sealed record PairResult(bool Accepted, Viewing Viewing = Viewing.None) : Message;
+    public sealed record PairResult(bool Accepted, Viewing Viewing = Viewing.None, bool HasApps = false, bool HasClips = false) : Message;
     public sealed record Pong(long Stamp) : Message;
     /// <summary>A JPEG of this much of the screen, the mouse in its middle. Without an image Windows isn't showing it, and 0 by 0 is <see cref="TurnedOff"/>.</summary>
     /// <param name="Mouse">Where on the PC's screens the mouse, and so the middle, is, if that was asked for.</param>
@@ -55,6 +71,74 @@ public abstract record Message
     public sealed record Pointer(int X, int Y) : Message;
     /// <summary>What the pointer looks like from now on, a PNG, and which of its pixels points; without an image it's hidden.</summary>
     public sealed record PointerShape(short HotX, short HotY, byte[] Image) : Message;
+
+    /// <summary>An open app and its windows. <paramref name="Latest"/> is the one of them that was used last.</summary>
+    public sealed record App(ushort Id, string Name, uint Latest, IReadOnlyList<AppWindow> Windows)
+    {
+        public const int MostWindows = 20;
+        public static string Clean(string text) => new string([.. text.Where(c => !char.IsControl(c)).Take(80)]).Trim();
+        public bool Equals(App? other) => other is not null && (Id, Name, Latest) == (other.Id, other.Name, other.Latest) && Windows.SequenceEqual(other.Windows);
+        public override int GetHashCode() => Id;
+    }
+    public sealed record AppWindow(uint Id, string Title);
+    /// <summary>The apps open on the PC, and which window is in front: 0 for none of these.</summary>
+    public sealed record Apps(uint Active, IReadOnlyList<App> Open, bool IsAllowed = true) : Message
+    {
+        /// <summary>So that even with the longest names they fit a message.</summary>
+        public const int Most = 40, MostWindows = 120;
+        /// <summary>The PC's owner doesn't want them shown.</summary>
+        public static readonly Apps TurnedOff = new(0, [], false);
+        public bool Equals(Apps? other) => other is not null && (Active, IsAllowed) == (other.Active, other.IsAllowed) && Open.SequenceEqual(other.Open);
+        public override int GetHashCode() => (int)Active;
+    }
+    /// <summary>What an app in the <see cref="Apps"/> looks like, a PNG.</summary>
+    public sealed record AppIcon(ushort Id, byte[] Image) : Message;
+
+    /// <summary>Something copied on the PC: an image, or the start of a text on one line, which <paramref name="IsWhole"/> says is all of it.</summary>
+    public sealed record Clip(ushort Id, bool IsImage, string Start, bool IsWhole)
+    {
+        public const int LongestStart = 200;
+
+        public static Clip Of(ushort id, string text)
+        {
+            var start = Line(text);
+            return new(id, false, start, start == text);
+        }
+
+        internal static string Line(string text)
+        {
+            var line = new System.Text.StringBuilder();
+            foreach (var c in text.AsSpan().TrimStart())
+            {
+                if (line.Length == LongestStart)
+                    break;
+                var isSpace = char.IsWhiteSpace(c) || char.IsControl(c);
+                if (!isSpace || (line.Length > 0 && line[^1] != ' '))
+                    line.Append(isSpace ? ' ' : c);
+            }
+            if (line.Length > 0 && char.IsHighSurrogate(line[^1]))
+                line.Length--;
+            return line.ToString();
+        }
+    }
+    /// <summary>The clipboard's history, the latest first.</summary>
+    public sealed record Clips(ClipsState State, IReadOnlyList<Clip> Items) : Message
+    {
+        /// <summary>Windows keeps 25, and any pinned.</summary>
+        public const int Most = 60;
+        /// <summary>The PC's owner doesn't want it shown.</summary>
+        public static readonly Clips TurnedOff = new(ClipsState.TurnedOff, []);
+        public bool Equals(Clips? other) => other is not null && State == other.State && Items.SequenceEqual(other.Items);
+        public override int GetHashCode() => Items.Count;
+    }
+    /// <summary>A small picture of an image among the <see cref="Clips"/>, a JPEG.</summary>
+    public sealed record ClipPicture(ushort Id, byte[] Image) : Message;
+    /// <summary>A text from the <see cref="Clips"/>, in parts.</summary>
+    public sealed record ClipText(ushort Id, ClipPart Part, string Value) : Message
+    {
+        /// <summary>What Android's clipboard takes, and what a message holds, in characters.</summary>
+        public const int Longest = 250_000, LongestPart = 15_000;
+    }
 
     public byte[] Encode()
     {
@@ -72,17 +156,27 @@ public abstract record Message
             Ping m => (10, BitConverter.GetBytes(m.Stamp)),
             Watch m => (11, m.How > Viewing.Centered ? [.. Pair((short)m.Width, (short)m.Height), (byte)(m.How - Viewing.Centered)] : Pair((short)m.Width, (short)m.Height)),
             Seen => (12, []),
-            Welcome m => (32, [Yes(m.Paired, m.Viewing), .. Named(m.Version, m.PcName)]),
+            WatchApps m => (13, [Flag(m.On)]),
+            ShowWindow m => (14, BitConverter.GetBytes(m.Window)),
+            WatchClips m => (15, [Flag(m.On)]),
+            PasteClip m => (16, BitConverter.GetBytes(m.Id)),
+            ReadClip m => (17, BitConverter.GetBytes(m.Id)),
+            Welcome m => (32, [Yes(m.Paired, m.Viewing, m.HasApps, m.HasClips), .. Named(m.Version, m.PcName)]),
             PairNonce m => (33, m.Nonce),
-            PairResult m => (34, [Yes(m.Accepted, m.Viewing)]),
+            PairResult m => (34, [Yes(m.Accepted, m.Viewing, m.HasApps, m.HasClips)]),
             Pong m => (35, BitConverter.GetBytes(m.Stamp)),
             View { Mouse: var (x, y) } m => (37, [.. Pair((short)m.Width, (short)m.Height), .. BitConverter.GetBytes(x), .. BitConverter.GetBytes(y), .. m.Image]),
             View m => (36, [.. Pair((short)m.Width, (short)m.Height), .. m.Image]),
             Pointer m => (38, [.. BitConverter.GetBytes(m.X), .. BitConverter.GetBytes(m.Y)]),
             PointerShape m => (39, [.. Pair(m.HotX, m.HotY), .. m.Image]),
+            Apps m => (40, Listed(m)),
+            AppIcon m => (41, [.. BitConverter.GetBytes(m.Id), .. m.Image]),
+            Clips m => (42, Listed(m)),
+            ClipPicture m => (43, [.. BitConverter.GetBytes(m.Id), .. m.Image]),
+            ClipText m => (44, [.. BitConverter.GetBytes(m.Id), (byte)m.Part, .. Encoding.UTF8.GetBytes(m.Value)]),
             _ => throw new InvalidOperationException($"No encoding for {GetType().Name}."),
         };
-        if (payload.Length > (this is View or PointerShape ? MaxView : MaxPayload))
+        if (payload.Length > (this is View or PointerShape or Apps or AppIcon or Clips or ClipPicture or ClipText ? MaxView : MaxPayload))
             throw new InvalidDataException("The message is too long.");
         var frame = new byte[3 + payload.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(payload.Length + 1));
@@ -111,15 +205,25 @@ public abstract record Message
             10 when p.Length == 8 => new Ping(BinaryPrimitives.ReadInt64LittleEndian(p)),
             11 when p.Length is 4 or 5 => new Watch((ushort)Short(p), (ushort)Short(p[2..]), p.Length == 4 || p[4] == 0 ? Viewing.Centered : p[4] == 1 ? Viewing.Placed : Viewing.Pointed),
             12 => new Seen(),
-            32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..]), ViewingIn(p[0])),
+            13 when p.Length == 1 => new WatchApps(p[0] != 0),
+            14 when p.Length == 4 => new ShowWindow(BinaryPrimitives.ReadUInt32LittleEndian(p)),
+            15 when p.Length == 1 => new WatchClips(p[0] != 0),
+            16 when p.Length == 2 => new PasteClip((ushort)Short(p)),
+            17 when p.Length == 2 => new ReadClip((ushort)Short(p)),
+            32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..]), ViewingIn(p[0]), (p[0] & 16) != 0, (p[0] & 32) != 0),
             33 when p.Length == PairingCode.NonceLength => new PairNonce(p.ToArray()),
-            34 when p.Length == 1 => new PairResult(p[0] != 0, ViewingIn(p[0])),
+            34 when p.Length == 1 => new PairResult(p[0] != 0, ViewingIn(p[0]), (p[0] & 16) != 0, (p[0] & 32) != 0),
             35 when p.Length == 8 => new Pong(BinaryPrimitives.ReadInt64LittleEndian(p)),
             36 when p.Length >= 4 => new View((ushort)Short(p), (ushort)Short(p[2..]), p[4..].ToArray()),
             37 when p.Length >= 12 => new View((ushort)Short(p), (ushort)Short(p[2..]), p[12..].ToArray(),
                 (BinaryPrimitives.ReadInt32LittleEndian(p[4..]), BinaryPrimitives.ReadInt32LittleEndian(p[8..]))),
             38 when p.Length == 8 => new Pointer(BinaryPrimitives.ReadInt32LittleEndian(p), BinaryPrimitives.ReadInt32LittleEndian(p[4..])),
             39 when p.Length >= 4 => new PointerShape(Short(p), Short(p[2..]), p[4..].ToArray()),
+            40 => Unlisted(p),
+            41 when p.Length >= 2 => new AppIcon((ushort)Short(p), p[2..].ToArray()),
+            42 => UnlistedClips(p),
+            43 when p.Length >= 2 => new ClipPicture((ushort)Short(p), p[2..].ToArray()),
+            44 when p.Length >= 3 && p[2] <= (byte)ClipPart.Refused => new ClipText((ushort)Short(p), (ClipPart)p[2], Encoding.UTF8.GetString(p[3..])),
             _ => throw new InvalidDataException($"Unknown or malformed message {body[0]}."),
         };
     }
@@ -140,7 +244,7 @@ public abstract record Message
     }
 
     // Earlier versions take anything but 0 for a yes.
-    private static byte Yes(bool value, Viewing viewing) => (byte)(!value ? 0 : viewing switch { Viewing.None => 1, Viewing.Centered => 3, Viewing.Placed => 7, _ => 15 });
+    private static byte Yes(bool value, Viewing viewing, bool hasApps, bool hasClips) => (byte)(!value ? 0 : (hasApps ? 16 : 0) + (hasClips ? 32 : 0) + viewing switch { Viewing.None => 1, Viewing.Centered => 3, Viewing.Placed => 7, _ => 15 });
     private static Viewing ViewingIn(byte yes) => (yes & 8) != 0 ? Viewing.Pointed : (yes & 4) != 0 ? Viewing.Placed : (yes & 2) != 0 ? Viewing.Centered : Viewing.None;
     private static byte Flag(bool value) => value ? (byte)1 : (byte)0;
     private static short Short(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt16LittleEndian(p);
@@ -151,6 +255,86 @@ public abstract record Message
         BinaryPrimitives.WriteInt16LittleEndian(bytes, a);
         BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(2), b);
         return bytes;
+    }
+
+    private static byte[] Listed(Apps apps)
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write(apps.IsAllowed);
+        writer.Write(apps.Active);
+        writer.Write((byte)apps.Open.Count);
+        foreach (var app in apps.Open)
+        {
+            writer.Write(app.Id);
+            writer.Write(app.Name);
+            writer.Write(app.Latest);
+            writer.Write((byte)app.Windows.Count);
+            foreach (var window in app.Windows)
+            {
+                writer.Write(window.Id);
+                writer.Write(window.Title);
+            }
+        }
+        return bytes.ToArray();
+    }
+
+    private static Apps Unlisted(ReadOnlySpan<byte> p)
+    {
+        using var reader = new BinaryReader(new MemoryStream(p.ToArray()));
+        try
+        {
+            var (isAllowed, active) = (reader.ReadBoolean(), reader.ReadUInt32());
+            var open = new App[reader.ReadByte()];
+            for (var i = 0; i < open.Length; i++)
+            {
+                var (id, name, latest) = (reader.ReadUInt16(), App.Clean(reader.ReadString()), reader.ReadUInt32());
+                var windows = new AppWindow[reader.ReadByte()];
+                for (var w = 0; w < windows.Length; w++)
+                    windows[w] = new AppWindow(reader.ReadUInt32(), App.Clean(reader.ReadString()));
+                open[i] = new App(id, name, latest, windows);
+            }
+            return new Apps(active, open, isAllowed);
+        }
+        catch (Exception e) when (e is IOException or FormatException)
+        {
+            throw new InvalidDataException("A malformed list of apps.", e);
+        }
+    }
+
+    private static byte[] Listed(Clips clips)
+    {
+        using var bytes = new MemoryStream();
+        using var writer = new BinaryWriter(bytes);
+        writer.Write((byte)clips.State);
+        writer.Write((byte)clips.Items.Count);
+        foreach (var clip in clips.Items)
+        {
+            writer.Write(clip.Id);
+            writer.Write((byte)((clip.IsImage ? 1 : 0) + (clip.IsWhole ? 2 : 0)));
+            writer.Write(clip.Start);
+        }
+        return bytes.ToArray();
+    }
+
+    private static Clips UnlistedClips(ReadOnlySpan<byte> p)
+    {
+        using var reader = new BinaryReader(new MemoryStream(p.ToArray()));
+        try
+        {
+            var state = (ClipsState)reader.ReadByte();
+            var items = new Clip[reader.ReadByte()];
+            for (var i = 0; i < items.Length; i++)
+            {
+                var (id, kind) = (reader.ReadUInt16(), reader.ReadByte());
+                items[i] = new Clip(id, (kind & 1) != 0, Clip.Line(reader.ReadString()), (kind & 2) != 0);
+            }
+            return new Clips(Enum.IsDefined(state) ? state : ClipsState.Unavailable, items);
+        }
+        catch (Exception e) when (e is IOException or FormatException)
+        {
+            throw new InvalidDataException("A malformed list of clips.", e);
+        }
     }
 
     private static byte[] Named(byte version, string name) => [version, .. Encoding.UTF8.GetBytes(Clean(name))];

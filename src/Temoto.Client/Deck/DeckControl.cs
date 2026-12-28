@@ -1,0 +1,961 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Temoto.Client.Input;
+using Temoto.Client.Settings;
+using Temoto.Client.Theme;
+using Temoto.Protocol;
+using MouseButton = Temoto.Protocol.MouseButton;
+
+namespace Temoto.Client.Deck;
+
+/// <summary>
+/// The keyboard, the mouse and the strip under them: one control that draws and hit-tests every piece itself,
+/// so each can glide and turn on its own to where a rotation or a swap puts it.
+/// </summary>
+public sealed class DeckControl : Control
+{
+    private const double MoveMs = 380, PaletteMs = 250;
+    private const long HoldMs = 320, RepeatAfterMs = 400, RepeatEveryMs = 45, ArmedMs = 2500;
+    private const double PopMs = 260;
+    private const double NearEnough = 14, SlideOff = 10, SpaceSlop = 14, SpaceStep = 13;
+    private const double ChoiceWidth = 42;
+    private const double DragSlop = 6, DragStick = 16;
+    private const double DotWidth = 28, DotHeight = 58, DotMargin = 8, DotBorder = 3;
+
+    private readonly record struct Pose(Point Center, Size Size, double Angle);
+
+    private sealed class Element(string id)
+    {
+        public string Id { get; } = id;
+        public Placement Place;
+        public Pose From, To, Now;
+    }
+
+    private sealed class Touch(Element on, Point at, long began)
+    {
+        public Element On = on;
+        public Point Start = at, Last = at;
+        public long Began = began;
+        /// <summary>Its character is typed, or its work is otherwise over: lifting does nothing more.</summary>
+        public bool IsDone;
+        public bool IsChoosing;
+        public int Choice;
+        public bool IsSwiping;
+        public long? RepeatAt;
+        /// <summary>As it was pressed: the element under the finger may become another layer's key.</summary>
+        public KeyDef? Key = on.Place.Key;
+    }
+
+    /// <summary>A group on its way somewhere else: everywhere it could go, by where its handle would be.</summary>
+    private sealed class Drag(DeckGroup group, List<(string Arrangement, Point Handle)> spots, string current)
+    {
+        public readonly DeckGroup Group = group;
+        public readonly List<(string Arrangement, Point Handle)> Spots = spots;
+        public string Current = current;
+        public Point Finger;
+    }
+
+    private readonly ClientSettings _settings;
+    private readonly Action<Message> _send;
+    private readonly IPlatform _platform;
+    private readonly ModifierKeys _modifiers;
+    private readonly Trackpad _trackpad;
+    private readonly ScrollStick _bar;
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly Dictionary<int, Touch> _touches = [];
+    private readonly TypedLine _typed = new();
+    private readonly TypedBar _typedBar;
+    private Drag? _drag;
+    private readonly Dictionary<(string, double, Color), FormattedText> _texts = [];
+
+    private List<Element> _elements = [];
+    private Layer _layer;
+    private int _angle;
+    private Palette _palette, _paletteFrom, _paletteTo;
+    private long _paletteAt = -10_000, _moveAt = -10_000;
+    private long? _swapArmedUntil, _clearArmedUntil;
+    private long _clearAt = -10_000;
+    private bool _isBlinkDue;
+    private bool _isTicking;
+    private (string Text, bool IsConnected) _status = ("", false);
+
+    public DeckControl(ClientSettings settings, IPlatform platform, Action<Message> send, Palette palette)
+    {
+        (_settings, _platform) = (settings, platform);
+        _send = send = Observed(send);
+        _typedBar = new TypedBar(_typed);
+        _palette = _paletteFrom = _paletteTo = palette;
+        _modifiers = new ModifierKeys(send);
+        _modifiers.Changed += InvalidateVisual;
+        _trackpad = new Trackpad(send, _modifiers, settings);
+        _bar = new ScrollStick(send, settings);
+        ClipToBounds = true;
+        settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(ClientSettings.PortraitArrangement) or nameof(ClientSettings.LandscapeArrangement)
+                or nameof(ClientSettings.PortraitKeyboardShare) or nameof(ClientSettings.LandscapeKeyboardShare)
+                or nameof(ClientSettings.NumberRow) or nameof(ClientSettings.DragHandles) or nameof(ClientSettings.ShowTyped))
+                Rearrange(animate: true);
+        };
+        platform.SafeInsetsChanged += () => Rearrange(animate: false);
+    }
+
+    /// <summary>The settings, or just the PC's page of them.</summary>
+    public event Action<bool>? SettingsRequested;
+
+    /// <summary>How far the content is turned in the window; setting it turns everything there.</summary>
+    public int Angle
+    {
+        get => _angle;
+        set
+        {
+            if (_angle == value)
+                return;
+            CancelTouches();
+            _angle = value;
+            Rearrange(animate: true);
+        }
+    }
+
+    public void SetPalette(Palette palette)
+    {
+        (_paletteFrom, _paletteTo, _paletteAt) = (_palette, palette, Now);
+        Wake();
+    }
+
+    public void SetStatus(string text, bool isConnected)
+    {
+        if (_status.IsConnected && !isConnected)
+            CancelTouches();
+        _status = (text, isConnected);
+        InvalidateVisual();
+    }
+
+    /// <summary>Lets go of everything, as when the settings open over it or the connection goes.</summary>
+    public void CancelTouches()
+    {
+        foreach (var touch in _touches.Values.Where(t => !t.IsDone))
+            LetGo(touch);
+        _touches.Clear();
+        _trackpad.Cancel();
+        _bar.LetGo();
+        Wake();
+        _modifiers.Reset();
+        InvalidateVisual();
+    }
+
+    private long Now => _clock.ElapsedMilliseconds;
+    private Size Canvas => Turn.Canvas(Bounds.Size, _angle);
+
+    // ---- Where things are ----
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        Rearrange(animate: false);
+    }
+
+    private void Rearrange(bool animate)
+    {
+        var window = Bounds.Size;
+        if (window.Width <= 0 || window.Height <= 0)
+            return;
+        var toWindow = Turn.ToWindow(window, _angle);
+        var places = Layout(_drag?.Current ?? SavedArrangement);
+        var before = _elements.ToDictionary(e => e.Id);
+        _elements = places.ConvertAll(place =>
+        {
+            var to = new Pose(toWindow.Transform(place.Bounds.Center), place.Bounds.Size, _angle);
+            if (!before.TryGetValue(place.Id, out var element))
+                return new Element(place.Id) { Place = place, From = to, To = to, Now = to };
+            element.Place = place;
+            element.From = element.Now;
+            element.To = to with { Angle = element.Now.Angle + Turn.Shortest(element.Now.Angle, _angle) };
+            if (!animate)
+                element.Now = element.From = element.To;
+            return element;
+        });
+        _moveAt = animate ? Now : _moveAt;
+        Wake();
+        InvalidateVisual();
+    }
+
+    private bool IsPortrait => Canvas.Height >= Canvas.Width;
+
+    private string? SavedArrangement
+    {
+        get => IsPortrait ? _settings.PortraitArrangement : _settings.LandscapeArrangement;
+        set
+        {
+            if (IsPortrait)
+                _settings.PortraitArrangement = value;
+            else
+                _settings.LandscapeArrangement = value;
+        }
+    }
+
+    private List<Placement> Layout(string? arrangement) => DeckLayout.Compute(Canvas, Turn.Insets(_platform.SafeInsets, _angle), new DeckOptions(
+        arrangement, (IsPortrait ? _settings.PortraitKeyboardShare : _settings.LandscapeKeyboardShare) / 100,
+        KeyboardLayers.Rows(_layer, _settings.NumberRow), _settings.DragHandles, _settings.ShowTyped));
+
+    internal TypedLine Typed => _typed;
+    internal int Arriving => _typedBar.Arriving(Now);
+
+    /// <summary>A second finger, which headless input hasn't got. For tests.</summary>
+    internal void HoldForTest(string id, int finger)
+    {
+        var element = _elements.First(e => e.Id == id);
+        PressKey(_touches[finger] = new Touch(element, element.Place.Bounds.Center, Now), Now);
+    }
+
+    internal void LiftForTest(int finger)
+    {
+        if (_touches.Remove(finger, out var touch))
+            LetGo(touch);
+    }
+
+    /// <summary>Where a thing is, in the window. For tests.</summary>
+    internal Point? Find(string id) => _elements.FirstOrDefault(e => e.Id == id)?.To.Center;
+
+    private Element? At(Point canvas)
+    {
+        // Gaps belong to whatever is nearest.
+        var nearest = _elements.Where(e => e.Place.Part != Part.Card).MinBy(e => Distance(e.Place.Bounds, canvas));
+        return nearest is not null && Distance(nearest.Place.Bounds, canvas) <= NearEnough ? nearest : null;
+    }
+
+    private static double Distance(Rect r, Point p) =>
+        new Vector(Math.Max(0, Math.Max(r.X - p.X, p.X - r.Right)), Math.Max(0, Math.Max(r.Y - p.Y, p.Y - r.Bottom))).Length;
+
+    private Point ToCanvas(PointerEventArgs e) => Turn.ToWindow(Bounds.Size, _angle).Invert().Transform(e.GetPosition(this));
+
+    // ---- Frames, only while something moves or is held ----
+
+    /// <param name="isStill">Only waiting (on a held key, say): by a timer, as no frames come while nothing is redrawn.</param>
+    private void Wake(bool isStill = false)
+    {
+        if (_isTicking || TopLevel.GetTopLevel(this) is not { } top)
+            return;
+        _isTicking = true;
+        if (isStill)
+            DispatcherTimer.RunOnce(Tick, TimeSpan.FromMilliseconds(15));
+        else
+            top.RequestAnimationFrame(_ => Tick());
+    }
+
+    private void Tick()
+    {
+        _isTicking = false;
+        var now = Now;
+        var isMoving = Move(now);
+        var wasScrolling = _bar.IsActive;
+        _bar.Tick(now);
+        _trackpad.Tick(now);
+        foreach (var touch in _touches.Values.ToList())
+            Hold(touch, now);
+        var disarmed = _swapArmedUntil <= now;
+        if (disarmed)
+            _swapArmedUntil = null;
+
+        if (_clearArmedUntil <= now)
+        {
+            (_clearArmedUntil, _clearAt) = (null, now);
+            disarmed = true;
+        }
+        isMoving |= _typedBar.Tick(now) | now - _clearAt < PopMs + 40;
+
+        if (isMoving || wasScrolling || disarmed)
+            InvalidateVisual();
+        if (isMoving || _bar.IsActive)
+            Wake();
+        else if (_touches.Count > 0 || _trackpad.NeedsTicks || _swapArmedUntil is not null || _clearArmedUntil is not null)
+            Wake(isStill: true);
+        AwaitBlink(now);
+    }
+
+    // The caret flashes twice a second: a timer to the next change, rather than frames all the while.
+    private void AwaitBlink(long now)
+    {
+        if (_isBlinkDue || !_settings.ShowTyped || _typedBar.UntilBlink(now) is not { } wait)
+            return;
+        _isBlinkDue = true;
+        DispatcherTimer.RunOnce(() =>
+        {
+            _isBlinkDue = false;
+            InvalidateVisual();
+            Wake();
+        }, TimeSpan.FromMilliseconds(Math.Max(wait, 1)));
+    }
+
+    private bool Move(long now)
+    {
+        var recolor = Math.Clamp((now - _paletteAt) / PaletteMs, 0, 1);
+        var isRecoloring = !ReferenceEquals(_palette, _paletteTo);
+        if (isRecoloring)
+            _palette = Palette.Lerp(_paletteFrom, _paletteTo, recolor);
+
+        var t = Math.Clamp((now - _moveAt) / MoveMs, 0, 1);
+        var isMoving = false;
+        var eased = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2;
+        foreach (var e in _elements)
+        {
+            if (e.Now == e.To)
+                continue;
+            isMoving = true;
+            e.Now = t >= 1 ? e.To : new Pose(
+                e.From.Center + (e.To.Center - e.From.Center) * eased,
+                new Size(Mix(e.From.Size.Width, e.To.Size.Width), Mix(e.From.Size.Height, e.To.Size.Height)),
+                Mix(e.From.Angle, e.To.Angle));
+        }
+        return isMoving || isRecoloring;
+
+        double Mix(double a, double b) => a + (b - a) * eased;
+    }
+
+    // ---- Touch ----
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e)
+    {
+        base.OnPointerPressed(e);
+        var at = ToCanvas(e);
+        if (_touches.ContainsKey(e.Pointer.Id) || At(at) is not { } element)
+            return;
+        e.Pointer.Capture(this);
+        e.Handled = true;
+        var now = Now;
+        if (element.Place.Part == Part.Key)
+        {
+            // Fast typing: the next finger lands before the last one lifts, and the order pressed is the order typed.
+            foreach (var earlier in _touches.Values.Where(t => t is { IsDone: false, IsSwiping: false, Key.Kind: KeyKind.Character or KeyKind.Space }))
+                Commit(earlier);
+        }
+        var touch = _touches[e.Pointer.Id] = new Touch(element, at, now);
+        if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status) && _settings.Haptics)
+            _platform.Haptic();
+        switch (element.Place.Part)
+        {
+            case Part.Key:
+                PressKey(touch, now);
+                break;
+            case Part.Pad:
+                _trackpad.Down(e.Pointer.Id, at, now);
+                break;
+            case Part.ScrollBar:
+                _modifiers.Begin();
+                _bar.Hold(OnBar(element, at), now);
+                break;
+            case Part.LeftButton or Part.MiddleButton or Part.RightButton:
+                _modifiers.Begin();
+                _send(new Message.Button(ButtonOf(element), true));
+                break;
+        }
+        Wake();
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!_touches.TryGetValue(e.Pointer.Id, out var touch) || touch.IsDone)
+            return;
+        var at = ToCanvas(e);
+        touch.Last = at;
+        var now = Now;
+        switch (touch.On.Place.Part)
+        {
+            case Part.Pad:
+                _trackpad.Move(e.Pointer.Id, at, now);
+                break;
+            case Part.ScrollBar:
+                _bar.Hold(OnBar(touch.On, at), now);
+                break;
+            case Part.Handle:
+                DragGroup(touch);
+                break;
+            case Part.Key when touch.IsChoosing:
+                Choose(touch);
+                break;
+            case Part.Typed:
+            case Part.Key when touch.Key!.Kind == KeyKind.Space:
+                SlideCaret(touch);
+                break;
+            case Part.Key when touch.Key!.Kind == KeyKind.Character
+                && Distance(touch.On.Place.Bounds, at) > SlideOff && At(at) is { Place.Key.Kind: KeyKind.Character } other && other != touch.On:
+                (touch.On, touch.Key, touch.Began) = (other, other.Place.Key, now); // slid onto the key that was meant
+                InvalidateVisual();
+                break;
+        }
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (!_touches.Remove(e.Pointer.Id, out var touch))
+            return;
+        e.Handled = true;
+        InvalidateVisual();
+        if (touch.IsDone)
+            return;
+        var now = Now;
+        var isOver = Distance(touch.On.Place.Bounds, ToCanvas(e)) <= NearEnough;
+        switch (touch.On.Place.Part)
+        {
+            case Part.Key when touch.Key!.Kind is KeyKind.Character or KeyKind.Space && !touch.IsSwiping:
+                Commit(touch);
+                break;
+            case Part.Key when touch.Key!.Kind == KeyKind.Modifier:
+                _modifiers.Release(touch.Key.Pc, now);
+                break;
+            case Part.Pad:
+                _trackpad.Up(e.Pointer.Id, now);
+                Wake();
+                break;
+            case Part.ScrollBar:
+                _bar.LetGo();
+                _modifiers.End();
+                Wake();
+                break;
+            case Part.SettingsButton or Part.Status:
+                if (isOver)
+                    SettingsRequested?.Invoke(touch.On.Place.Part == Part.Status);
+                break;
+            case Part.Handle:
+                Drop(keep: true);
+                break;
+            case Part.Typed when touch.IsSwiping:
+                LetGo(touch);
+                break;
+            case Part.Typed:
+                if (isOver)
+                    MoveCaret(ToCanvas(e).X - touch.On.Place.Bounds.Center.X - DeckLayout.CaretOffset);
+                break;
+            case Part.ClearButton:
+                if (isOver)
+                    TapClear(now);
+                break;
+            case Part.SwapButton:
+                if (isOver)
+                    TapSwap(now);
+                break;
+            default:
+                LetGo(touch);
+                break;
+        }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        // Also comes after an ordinary release, which has removed it by then. Otherwise Android took the touch.
+        if (!_touches.Remove(e.Pointer.Id, out var touch) || touch.IsDone)
+            return;
+        LetGo(touch);
+        InvalidateVisual();
+    }
+
+    /// <summary>Ends a touch without it typing anything, undoing what it holds down.</summary>
+    private void LetGo(Touch touch)
+    {
+        touch.IsDone = true;
+        switch (touch.On.Place.Part)
+        {
+            case Part.Handle:
+                Drop(keep: false);
+                break;
+            case Part.Pad:
+                _trackpad.Cancel();
+                break;
+            case Part.ScrollBar:
+                _bar.LetGo();
+                Wake();
+                _modifiers.End();
+                break;
+            case Part.LeftButton or Part.MiddleButton or Part.RightButton:
+                _send(new Message.Button(ButtonOf(touch.On), false));
+                _modifiers.End();
+                break;
+            case Part.Key when touch.Key!.Kind == KeyKind.Pc:
+                _send(new Message.Key(touch.Key.Pc, false));
+                _modifiers.End();
+                break;
+            case Part.Key when touch.Key!.Kind == KeyKind.Modifier:
+                _modifiers.Release(touch.Key.Pc, Now);
+                break;
+            case Part.Typed or Part.Key when touch.IsSwiping:
+                _modifiers.End();
+                break;
+        }
+    }
+
+    /// <summary>Where on the bar the dot goes for a finger there: -1 at the top, 1 at the bottom. Lying down, left is up.</summary>
+    private static double OnBar(Element bar, Point at)
+    {
+        var from = at - bar.Place.Bounds.Center;
+        return (IsLying(bar.Place.Bounds) ? from.X : from.Y) / DotTravel(bar.Place.Bounds);
+    }
+
+    private static bool IsLying(Rect bar) => bar.Width > bar.Height;
+    private static double DotTravel(Rect bar) => Math.Max(1, Math.Max(bar.Width, bar.Height) / 2 - DotHeight / 2 - DotMargin);
+
+    private void PressKey(Touch touch, long now)
+    {
+        var key = touch.Key!;
+        switch (key.Kind)
+        {
+            case KeyKind.Pc:
+                _modifiers.Begin();
+                _send(new Message.Key(key.Pc, true));
+                touch.RepeatAt = key.Repeats ? now + RepeatAfterMs : null;
+                break;
+            case KeyKind.Modifier:
+                _modifiers.Press(key.Pc);
+                break;
+            case KeyKind.Layer:
+                _layer = key.Target;
+                touch.IsDone = true;
+                Rearrange(animate: false);
+                break;
+        }
+    }
+
+    /// <summary>What time does to a finger resting on a key.</summary>
+    private void Hold(Touch touch, long now)
+    {
+        if (touch.IsDone || touch.Key is not { } key)
+            return;
+        if (touch.RepeatAt <= now)
+        {
+            _send(new Message.Key(key.Pc, true));
+            touch.RepeatAt = now + RepeatEveryMs;
+        }
+        else if (key.Alternates.Count > 0 && !touch.IsChoosing && now - touch.Began >= HoldMs)
+        {
+            touch.IsChoosing = true;
+            if (_settings.Haptics)
+                _platform.Haptic();
+            Choose(touch);
+            InvalidateVisual();
+        }
+    }
+
+    private void Choose(Touch touch)
+    {
+        var cells = ChoiceCells(touch);
+        var choice = Enumerable.Range(0, cells.Length).MinBy(i => Math.Abs(cells[i].Center.X - touch.Last.X));
+        if (choice == touch.Choice)
+            return;
+        touch.Choice = choice;
+        InvalidateVisual();
+    }
+
+    /// <summary>Sliding along the space bar or the typed text: the PC's caret goes along.</summary>
+    private void SlideCaret(Touch touch)
+    {
+        var moved = touch.Last.X - touch.Start.X;
+        if (!touch.IsSwiping)
+        {
+            if (Math.Abs(moved) < SpaceSlop)
+                return;
+            touch.IsSwiping = true;
+            touch.Start = touch.Last;
+            _modifiers.Begin(); // so Shift selects and Ctrl goes by words
+            InvalidateVisual();
+            return;
+        }
+        for (; Math.Abs(moved) >= SpaceStep; moved = touch.Last.X - touch.Start.X)
+        {
+            var step = Math.Sign(moved);
+            touch.Start += new Vector(step * SpaceStep, 0);
+            _modifiers.Tap(step < 0 ? PcKey.Left : PcKey.Right);
+        }
+    }
+
+    private void Commit(Touch touch)
+    {
+        touch.IsDone = true;
+        var key = touch.Key!;
+        _modifiers.Type(key.Kind == KeyKind.Space ? " " : Cased(touch.IsChoosing ? key.Alternates[touch.Choice] : key.Label));
+        InvalidateVisual();
+    }
+
+    private bool HasTyped => _typed.Text.Length > 0 || _typed.LastKey is not null;
+
+    private void TapClear(long now)
+    {
+        if (!HasTyped)
+            return;
+        _clearAt = now;
+        if (_clearArmedUntil is null)
+        {
+            _clearArmedUntil = now + ArmedMs;
+        }
+        else
+        {
+            _clearArmedUntil = null;
+            _typed.Clear();
+            _typedBar.Sync(now);
+        }
+        Wake();
+    }
+
+    /// <summary>Moves the PC's caret, by arrow keys, to where the typed text was tapped.</summary>
+    private void MoveCaret(double fromCaret)
+    {
+        var steps = _status.IsConnected ? _typed.StepsTo(_typedBar.CaretAt(fromCaret)) : 0;
+        if (steps == 0)
+            return;
+        if (_settings.Haptics)
+            _platform.Haptic();
+        for (var i = 0; i < Math.Abs(steps); i++)
+            _modifiers.Tap(steps < 0 ? PcKey.Left : PcKey.Right);
+    }
+
+    private void TapSwap(long now)
+    {
+        if (_swapArmedUntil is null)
+        {
+            _swapArmedUntil = now + ArmedMs;
+            Wake();
+            return;
+        }
+        _swapArmedUntil = null;
+        CancelTouches();
+        SavedArrangement = Arrangement.Swap(SavedArrangement, IsPortrait);
+    }
+
+    private void DragGroup(Touch touch)
+    {
+        if (_drag is null)
+        {
+            if (((Vector)(touch.Last - touch.Start)).Length < DragSlop || touch.On.Place.Group is not { } group)
+                return;
+            var now = Arrangement.Write(Arrangement.Read(SavedArrangement, IsPortrait));
+            var spots = Arrangement.Moves(now, group, IsPortrait)
+                .Select(a => (a, Layout(a).First(p => p.Part == Part.Handle && p.Group == group).Bounds.Center)).ToList();
+            _drag = new Drag(group, spots, now);
+        }
+        _drag.Finger = touch.Last;
+        double Away(Point spot) => ((Vector)(spot - _drag.Finger)).Length;
+        var best = _drag.Spots.MinBy(s => Away(s.Handle));
+        var current = _drag.Spots.First(s => s.Arrangement == _drag.Current);
+        // A clear win only, so it doesn't flutter halfway between two.
+        if (best.Arrangement != _drag.Current && Away(best.Handle) + DragStick < Away(current.Handle))
+        {
+            _drag.Current = best.Arrangement;
+            if (_settings.Haptics)
+                _platform.Haptic();
+            Rearrange(animate: true);
+        }
+        InvalidateVisual();
+    }
+
+    private void Drop(bool keep)
+    {
+        if (_drag is not { } drag)
+            return;
+        // From under the finger, it glides into place.
+        var offset = DragOffset();
+        foreach (var e in _elements.Where(e => e.Place.Group == drag.Group))
+            e.Now = e.Now with { Center = e.Now.Center + offset };
+        _drag = null;
+        if (keep)
+            SavedArrangement = drag.Current;
+        Rearrange(animate: true);
+    }
+
+    /// <summary>What brings the dragged group's handle under the finger, in the window.</summary>
+    private Vector DragOffset()
+    {
+        if (_drag is null || _elements.FirstOrDefault(e => e.Place.Part == Part.Handle && e.Place.Group == _drag.Group) is not { } handle)
+            return default;
+        return Turn.ToWindow(Bounds.Size, _angle).Transform(_drag.Finger) - handle.Now.Center;
+    }
+
+    private Action<Message> Observed(Action<Message> send) => message =>
+    {
+        send(message);
+        // Not while disconnected: it would show typing that went nowhere.
+        if (!_status.IsConnected || !_typed.Observe(message))
+            return;
+        _typedBar.Sync(Now);
+        InvalidateVisual();
+        Wake();
+    };
+
+    private static MouseButton ButtonOf(Element element) => element.Place.Part switch
+    {
+        Part.LeftButton => MouseButton.Left,
+        Part.RightButton => MouseButton.Right,
+        _ => MouseButton.Middle,
+    };
+
+    // ß has no single capital, and √ no case at all.
+    private string Cased(string text) => _modifiers.IsShifted && text.ToUpperInvariant() is { Length: 1 } upper ? upper : text;
+
+    // ---- Drawing ----
+
+    public override void Render(DrawingContext context)
+    {
+        context.FillRectangle(Brush(See(_palette.Background, 1)), new Rect(Bounds.Size)); // even if clear, or touches would fall through
+        var held = _touches.Values.Where(t => !t.IsDone).ToList();
+        // The big surfaces first, so the keys stay in sight when they cross.
+        // A dragged group goes over everything, under the finger.
+        var dragged = _drag?.Group;
+        var offset = DragOffset();
+        foreach (var e in _elements.OrderBy(e => dragged is not null && e.Place.Group == dragged).ThenByDescending(e => e.Now.Size.Width * e.Now.Size.Height))
+        {
+            var center = dragged is not null && e.Place.Group == dragged ? e.Now.Center + offset : e.Now.Center;
+            var pose = Matrix.CreateRotation(Matrix.ToRadians(e.Now.Angle)) * Matrix.CreateTranslation(center.X, center.Y);
+            using (context.PushTransform(pose))
+                Draw(context, e, new Rect(e.Now.Size).Translate(new Vector(-e.Now.Size.Width / 2, -e.Now.Size.Height / 2)), held.Any(t => t.On.Id == e.Id));
+        }
+        using (context.PushTransform(Turn.ToWindow(Bounds.Size, _angle)))
+        {
+            foreach (var touch in held.Where(t => t.Key?.Kind == KeyKind.Character))
+            {
+                if (touch.IsChoosing)
+                    DrawChoices(context, touch);
+                else if (_settings.KeyPreview)
+                    DrawPreview(context, touch);
+            }
+        }
+    }
+
+    private void Draw(DrawingContext context, Element element, Rect r, bool isHeld)
+    {
+        switch (element.Place.Part)
+        {
+            case Part.Card:
+                var isDragged = _drag?.Group == element.Place.Group;
+                context.DrawRectangle(Brush(See(Palette.Mix(_palette.Background, _palette.Pad, isDragged ? 1 : 0.55), isDragged ? 0.2 : 0.72)),
+                    isDragged ? new Pen(Brush(_palette.Accent), 1.5) : null, r, 16, 16);
+                break;
+            case Part.Handle:
+                var grip = new Rect(r.Center.X - 20, r.Center.Y - 2, 40, 4);
+                Fill(context, isHeld ? _palette.Accent : WithAlpha(_palette.Muted, 0.55), grip, 2);
+                break;
+            case Part.Typed:
+                Fill(context, See(_palette.Pad, 0.5), r, 8);
+                _typedBar.Draw(context, r, _palette, Now);
+                break;
+            case Part.ClearButton:
+                DrawClear(context, r, isHeld);
+                break;
+            case Part.Key:
+                DrawKey(context, element.Place.Key!, r, isHeld);
+                break;
+            case Part.Pad:
+                Fill(context, See(_palette.Pad, 0.8), r, 14);
+                break;
+            case Part.LeftButton or Part.MiddleButton or Part.RightButton:
+                Fill(context, isHeld ? _palette.Accent : See(_palette.Key, 0.35), r, 10);
+                var part = ButtonOf(element) switch { MouseButton.Left => Icon.MouseLeft, MouseButton.Right => Icon.MouseRight, _ => Icon.MouseMiddle };
+                DrawIcon(context, Icon.Mouse, r.Center, 30, isHeld ? _palette.OnAccent : _palette.Muted);
+                DrawIcon(context, part, r.Center, 30, isHeld ? _palette.OnAccent : _palette.Accent);
+                break;
+            case Part.ScrollBar:
+                DrawScrollBar(context, r, isHeld);
+                break;
+            case Part.SettingsButton:
+                if (isHeld)
+                    Fill(context, _palette.SpecialKey, r, 10);
+                DrawIcon(context, Icon.Settings, r.Center, 24, _palette.Muted);
+                break;
+            case Part.SwapButton:
+                var isArmed = _swapArmedUntil is not null;
+                if (isArmed || isHeld)
+                    Fill(context, isArmed ? _palette.Accent : _palette.SpecialKey, r, 10);
+                // The arrows point the way the sections will go.
+                using (context.PushTransform(Matrix.CreateRotation(Canvas.Height > Canvas.Width ? Math.PI / 2 : 0)))
+                    DrawIcon(context, Icon.Swap, r.Center, 26, isArmed ? _palette.OnAccent : _palette.Muted);
+                break;
+            case Part.Status:
+                DrawStatus(context, r);
+                break;
+        }
+    }
+
+    private void DrawKey(DrawingContext context, KeyDef key, Rect r, bool isHeld)
+    {
+        var latch = key.Kind == KeyKind.Modifier ? _modifiers[key.Pc] : null;
+        var isLocked = latch?.State == LatchState.Locked;
+        var isShift = latch?.Key == PcKey.Shift;
+        // Shift shows a single tap by its filled arrow, as on Gboard; the others have no arrow, so by a tint.
+        var back = isLocked ? _palette.Accent : key.IsSpecial ? _palette.SpecialKey : _palette.Key;
+        if (latch is { IsActive: true } && !isLocked && !isShift)
+            back = Palette.Mix(back, _palette.Accent, 0.45);
+        if (isHeld && latch is null)
+            back = Palette.Mix(back, _palette.Text, 0.22);
+        Fill(context, See(back, isHeld || latch is { IsActive: true } ? 0 : key.IsSpecial ? 0.45 : 0.32), r, 7);
+
+        var front = isLocked ? _palette.OnAccent : _palette.Text;
+        if (key.Kind == KeyKind.Space)
+        {
+            foreach (var (icon, side) in new[] { (Icon.Left, -1), (Icon.Right, 1) })
+                DrawIcon(context, icon, r.Center + new Vector(side * r.Width * 0.38, 0), 13, WithAlpha(_palette.Muted, 0.6));
+            return;
+        }
+        if (key.Icon != Icon.None)
+        {
+            DrawIcon(context, isShift && latch!.IsActive ? Icon.ShiftFilled : key.Icon, r.Center, Math.Min(22, r.Height * 0.55), front);
+            if (isShift && isLocked)
+                context.FillRectangle(Brush(front), new Rect(r.Center.X - 6, r.Center.Y + Math.Min(13, r.Height * 0.34), 12, 2));
+            return;
+        }
+        var isCharacter = key.Kind == KeyKind.Character;
+        var size = isCharacter ? Math.Min(23, r.Height * 0.52) : Math.Min(14, r.Height * 0.36);
+        var hasHint = key.Alternates.Count > 0 && r.Height > 30;
+        Write(context, isCharacter ? Cased(key.Label) : key.Label, r.Center + new Vector(0, hasHint ? 2 : 0), size, front, r.Width - 2);
+        if (hasHint)
+            Write(context, key.Alternates[0], r.TopRight + new Vector(-7, 8), 10, _palette.Muted, 14);
+    }
+
+    private void DrawScrollBar(DrawingContext context, Rect r, bool isHeld)
+    {
+        if (IsLying(r))
+        {
+            // The same bar on its side, its top to the left.
+            var upright = new Rect(-r.Height / 2, -r.Width / 2, r.Height, r.Width);
+            using (context.PushTransform(Matrix.CreateRotation(-Math.PI / 2) * Matrix.CreateTranslation(r.Center.X, r.Center.Y)))
+                DrawScrollBar(context, upright, isHeld);
+            return;
+        }
+        Fill(context, See(_palette.SpecialKey, 0.5), r, 14);
+        var dot = new Rect(r.Center.X - DotWidth / 2, r.Center.Y + _bar.Position * DotTravel(r) - DotHeight / 2, DotWidth, DotHeight);
+        // Ridges like a wheel's, moving with the scrolling and fading toward the ends.
+        const double spacing = 16;
+        var travelled = (_bar.Travelled * spacing % spacing + spacing) % spacing;
+        // They stop short of the dot, leaving a border around it that's just the bar.
+        using (context.PushGeometryClip(Around(r, dot.Inflate(DotBorder))))
+        {
+            for (var y = r.Y + travelled; y < r.Bottom; y += spacing)
+            {
+                var fromMiddle = Math.Abs(y - r.Center.Y) / (r.Height / 2);
+                if (fromMiddle < 0.92)
+                    Fill(context, WithAlpha(_palette.Muted, 0.45 * (1 - fromMiddle * fromMiddle)), new Rect(r.Center.X - 11, y - 1.5, 22, 3), 1.5);
+            }
+        }
+        Fill(context, isHeld ? _palette.Accent : Palette.Mix(_palette.SpecialKey, _palette.Text, 0.6), dot, DotWidth / 2);
+    }
+
+    /// <summary>All of one rectangle but an upright pill in it.</summary>
+    private static StreamGeometry Around(Rect all, Rect pill)
+    {
+        var geometry = new StreamGeometry();
+        using var pen = geometry.Open();
+        pen.SetFillRule(FillRule.EvenOdd);
+        pen.BeginFigure(all.TopLeft, isFilled: true);
+        pen.LineTo(all.TopRight);
+        pen.LineTo(all.BottomRight);
+        pen.LineTo(all.BottomLeft);
+        pen.EndFigure(isClosed: true);
+        var radius = pill.Width / 2;
+        var end = new Size(radius, radius);
+        pen.BeginFigure(new Point(pill.X, pill.Y + radius), isFilled: true);
+        pen.ArcTo(new Point(pill.Right, pill.Y + radius), end, 0, false, SweepDirection.Clockwise);
+        pen.LineTo(new Point(pill.Right, pill.Bottom - radius));
+        pen.ArcTo(new Point(pill.X, pill.Bottom - radius), end, 0, false, SweepDirection.Clockwise);
+        pen.EndFigure(isClosed: true);
+        return geometry;
+    }
+
+    private void DrawStatus(DrawingContext context, Rect r)
+    {
+        var text = _swapArmedUntil is null ? _status.Text : "Tap again to swap";
+        var layout = Text(text, 13, _palette.Muted, Math.Max(20, r.Width - 24));
+        var left = r.Center.X - layout.Width / 2;
+        context.DrawText(layout, new Point(left + 7, r.Center.Y - layout.Height / 2));
+        if (_swapArmedUntil is null)
+            context.DrawEllipse(Brush(_status.IsConnected ? Color.Parse("#3DB56C") : WithAlpha(_palette.Muted, 0.5)), null, new Point(left - 4, r.Center.Y), 4, 4);
+    }
+
+    private void DrawClear(DrawingContext context, Rect r, bool isHeld)
+    {
+        var isArmed = _clearArmedUntil is not null;
+        Fill(context, isArmed ? _palette.Accent : isHeld ? _palette.SpecialKey : See(_palette.Pad, 0.5), r, 8);
+        // The new icon pops in whenever it changes.
+        var t = Math.Clamp((Now - _clearAt) / PopMs, 0, 1);
+        var pop = t >= 1 ? 1 : 1 + 2.9 * Math.Pow(t - 1, 3) + 1.9 * Math.Pow(t - 1, 2);
+        var color = isArmed ? _palette.OnAccent : WithAlpha(_palette.Muted, HasTyped ? 1 : 0.4);
+        DrawIcon(context, isArmed ? Icon.Check : Icon.Trash, r.Center, Math.Max(1, 21 * pop), color);
+    }
+
+    private void DrawPreview(DrawingContext context, Touch touch)
+    {
+        var key = touch.On.Place.Bounds;
+        var width = Math.Max(key.Width + 10, 40);
+        var x = Math.Clamp(key.Center.X - width / 2, 2, Math.Max(2, Canvas.Width - width - 2));
+        var bubble = new Rect(x, Math.Max(2, key.Y - 56), width, 52);
+        Bubble(context, bubble);
+        Write(context, Cased(touch.Key!.Label), bubble.Center, 28, _palette.Text, width);
+    }
+
+    private void DrawChoices(DrawingContext context, Touch touch)
+    {
+        var cells = ChoiceCells(touch);
+        Bubble(context, cells.Aggregate((a, b) => a.Union(b)).Inflate(4));
+        for (var i = 0; i < cells.Length; i++)
+        {
+            var isChosen = i == touch.Choice;
+            if (isChosen)
+                Fill(context, _palette.Accent, cells[i], 8);
+            Write(context, Cased(touch.Key!.Alternates[i]), cells[i].Center, 22, isChosen ? _palette.OnAccent : _palette.Text, ChoiceWidth);
+        }
+    }
+
+    // The first is right over the key, the rest to its right, or to its left near the edge.
+    private Rect[] ChoiceCells(Touch touch)
+    {
+        var key = touch.On.Place.Bounds;
+        var count = touch.Key!.Alternates.Count;
+        var first = Math.Clamp(key.Center.X - ChoiceWidth / 2, 6, Math.Max(6, Canvas.Width - ChoiceWidth - 6));
+        var toRight = first + count * ChoiceWidth <= Canvas.Width - 6;
+        var y = Math.Max(6, key.Y - 58);
+        return [.. Enumerable.Range(0, count).Select(i => new Rect(first + (toRight ? i : -i) * ChoiceWidth, y, ChoiceWidth, 48))];
+    }
+
+    private void Bubble(DrawingContext context, Rect r) =>
+        context.DrawRectangle(Brush(_palette.Key), new Pen(Brush(WithAlpha(_palette.Muted, 0.35))), r, 10, 10, BoxShadows.Parse("0 3 10 0 #50000000"));
+
+    private void Fill(DrawingContext context, Color color, Rect r, double radius) => context.DrawRectangle(Brush(color), null, r, radius, radius);
+
+    private void DrawIcon(DrawingContext context, Icon icon, Point center, double size, Color color)
+    {
+        using (context.PushTransform(Matrix.CreateTranslation(-12, -12) * Matrix.CreateScale(size / 24, size / 24) * Matrix.CreateTranslation(center.X, center.Y)))
+            context.DrawGeometry(Brush(color), null, Icons.Shape(icon));
+    }
+
+    private void Write(DrawingContext context, string text, Point center, double size, Color color, double width)
+    {
+        var layout = Text(text, size, color, double.PositiveInfinity);
+        if (layout.Width > width)
+            layout = Text(text, Math.Max(7, size * width / layout.Width), color, double.PositiveInfinity);
+        context.DrawText(layout, new Point(center.X - layout.Width / 2, center.Y - layout.Height / 2));
+    }
+
+    private FormattedText Text(string text, double size, Color color, double maxWidth)
+    {
+        size = Math.Round(size, 1);
+        if (_texts.TryGetValue((text, size, color), out var made) && double.IsPositiveInfinity(maxWidth))
+            return made;
+        made = new FormattedText(text, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, size, Brush(color));
+        if (!double.IsPositiveInfinity(maxWidth))
+        {
+            (made.MaxTextWidth, made.MaxLineCount, made.Trimming) = (maxWidth, 1, TextTrimming.CharacterEllipsis);
+            return made;
+        }
+        if (_texts.Count > 600)
+            _texts.Clear(); // a change of palette passes through many colors
+        return _texts[(text, size, color)] = made;
+    }
+
+    /// <summary>A surface's color, letting this much of a backdrop through if there is one.</summary>
+    private Color See(Color color, double through) => WithAlpha(color, 1 - through * _palette.Glass);
+
+    private static Color WithAlpha(Color color, double alpha) => new((byte)(color.A * Math.Clamp(alpha, 0, 1)), color.R, color.G, color.B);
+    private static IImmutableSolidColorBrush Brush(Color color) => new Avalonia.Media.Immutable.ImmutableSolidColorBrush(color);
+}

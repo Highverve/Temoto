@@ -1,0 +1,121 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace Temoto.Protocol;
+
+/// <summary>Everything that crosses the connection. On the wire: length (u16, of what follows), type (u8), payload; little-endian.</summary>
+public abstract record Message
+{
+    /// <summary>Most a payload may hold; anything longer is refused before it's read.</summary>
+    public const int MaxPayload = 1024;
+
+    // Phone to PC
+    public sealed record Hello(byte Version, string DeviceName) : Message;
+    public sealed record PairCommit(byte[] Hash) : Message;
+    public sealed record PairReveal(byte[] Nonce) : Message;
+    /// <summary>The person said, on the phone, that the codes match.</summary>
+    public sealed record PairConfirm : Message;
+    public sealed record Move(short Dx, short Dy) : Message;
+    public sealed record Button(MouseButton Which, bool Down) : Message;
+    /// <summary>In Windows' wheel units: 120 is one notch. Positive Y scrolls up, positive X right.</summary>
+    public sealed record Wheel(short Dx, short Dy) : Message;
+    public sealed record Key(PcKey Which, bool Down) : Message;
+    public sealed record Text(string Value) : Message;
+    public sealed record Ping(long Stamp) : Message;
+
+    // PC to phone
+    public sealed record Welcome(byte Version, bool Paired, string PcName) : Message;
+    public sealed record PairNonce(byte[] Nonce) : Message;
+    public sealed record PairResult(bool Accepted) : Message;
+    public sealed record Pong(long Stamp) : Message;
+
+    public byte[] Encode()
+    {
+        var (type, payload) = this switch
+        {
+            Hello m => (1, Named(m.Version, m.DeviceName)),
+            PairCommit m => (2, m.Hash),
+            PairReveal m => (3, m.Nonce),
+            PairConfirm => (4, []),
+            Move m => (5, Pair(m.Dx, m.Dy)),
+            Button m => (6, [(byte)m.Which, Flag(m.Down)]),
+            Wheel m => (7, Pair(m.Dx, m.Dy)),
+            Key m => (8, [(byte)m.Which, Flag(m.Down)]),
+            Text m => (9, Encoding.UTF8.GetBytes(m.Value)),
+            Ping m => (10, BitConverter.GetBytes(m.Stamp)),
+            Welcome m => (32, [Flag(m.Paired), .. Named(m.Version, m.PcName)]),
+            PairNonce m => (33, m.Nonce),
+            PairResult m => (34, [Flag(m.Accepted)]),
+            Pong m => (35, BitConverter.GetBytes(m.Stamp)),
+            _ => throw new InvalidOperationException($"No encoding for {GetType().Name}."),
+        };
+        if (payload.Length > MaxPayload)
+            throw new InvalidDataException("The message is too long.");
+        var frame = new byte[3 + payload.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(payload.Length + 1));
+        frame[2] = (byte)type;
+        payload.CopyTo(frame, 3);
+        return frame;
+    }
+
+    /// <summary>Reads what follows the length: the type and payload. Throws <see cref="InvalidDataException"/> on nonsense.</summary>
+    public static Message Decode(ReadOnlySpan<byte> body)
+    {
+        if (body.IsEmpty)
+            throw new InvalidDataException("An empty message.");
+        var p = body[1..];
+        return body[0] switch
+        {
+            1 when p.Length >= 1 => new Hello(p[0], Name(p[1..])),
+            2 when p.Length == PairingCode.HashLength => new PairCommit(p.ToArray()),
+            3 when p.Length == PairingCode.NonceLength => new PairReveal(p.ToArray()),
+            4 => new PairConfirm(),
+            5 when p.Length == 4 => new Move(Short(p), Short(p[2..])),
+            6 when p.Length == 2 && p[0] <= (byte)MouseButton.Middle => new Button((MouseButton)p[0], p[1] != 0),
+            7 when p.Length == 4 => new Wheel(Short(p), Short(p[2..])),
+            8 when p.Length == 2 && Enum.IsDefined((PcKey)p[0]) => new Key((PcKey)p[0], p[1] != 0),
+            9 => new Text(Encoding.UTF8.GetString(p)),
+            10 when p.Length == 8 => new Ping(BinaryPrimitives.ReadInt64LittleEndian(p)),
+            32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..])),
+            33 when p.Length == PairingCode.NonceLength => new PairNonce(p.ToArray()),
+            34 when p.Length == 1 => new PairResult(p[0] != 0),
+            35 when p.Length == 8 => new Pong(BinaryPrimitives.ReadInt64LittleEndian(p)),
+            _ => throw new InvalidDataException($"Unknown or malformed message {body[0]}."),
+        };
+    }
+
+    /// <summary>The next message; null once the other side has closed.</summary>
+    public static async Task<Message?> ReadAsync(Stream stream, CancellationToken cancel)
+    {
+        var head = new byte[2];
+        if (await stream.ReadAtLeastAsync(head, 2, throwOnEndOfStream: false, cancel) < 2)
+            return null;
+        int length = BinaryPrimitives.ReadUInt16LittleEndian(head);
+        if (length is 0 or > MaxPayload + 1)
+            throw new InvalidDataException("A message of an impossible length.");
+        var body = new byte[length];
+        await stream.ReadExactlyAsync(body, cancel);
+        return Decode(body);
+    }
+
+    private static byte Flag(bool value) => value ? (byte)1 : (byte)0;
+    private static short Short(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt16LittleEndian(p);
+
+    private static byte[] Pair(short a, short b)
+    {
+        var bytes = new byte[4];
+        BinaryPrimitives.WriteInt16LittleEndian(bytes, a);
+        BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(2), b);
+        return bytes;
+    }
+
+    private static byte[] Named(byte version, string name) => [version, .. Encoding.UTF8.GetBytes(Clean(name))];
+    private static string Name(ReadOnlySpan<byte> p) => Clean(Encoding.UTF8.GetString(p));
+
+    // Shown to the person deciding whether to pair, so kept short and on one line.
+    private static string Clean(string name)
+    {
+        var plain = new string(name.Where(c => !char.IsControl(c)).Take(40).ToArray()).Trim();
+        return plain.Length == 0 ? "Unnamed" : plain;
+    }
+}

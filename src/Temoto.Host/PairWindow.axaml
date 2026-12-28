@@ -1,0 +1,18 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Temoto.Host.PairWindow"
+        Title="Pair a phone" Icon="/Assets/temoto.ico"
+        Width="400" SizeToContent="Height" CanResize="False" Topmost="True" ShowActivated="False"
+        WindowStartupLocation="CenterScreen">
+  <StackPanel Margin="28" Spacing="16">
+    <TextBlock x:Name="Question" TextWrapping="Wrap" FontSize="16" />
+    <TextBlock x:Name="Digits" FontSize="44" FontWeight="SemiBold" HorizontalAlignment="Center" FontFeatures="tnum" />
+    <TextBlock TextWrapping="Wrap" Opacity="0.7"
+               Text="Only pair if the phone shows the same code. A paired phone can type and click on this PC." />
+    <!-- Neither is the default button: typing elsewhere must never answer this. -->
+    <Grid ColumnDefinitions="*,12,*">
+      <Button Content="Don't pair" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Focusable="False" Click="OnDeny" />
+      <Button Grid.Column="2" Classes="accent" Content="Codes match" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Focusable="False" Click="OnAccept" />
+    </Grid>
+  </StackPanel>
+</Window>

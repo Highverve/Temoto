@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Temoto.Protocol/Temoto.Protocol.csproj" />
+    <Project Path="src/Temoto.Client/Temoto.Client.csproj" />
+    <Project Path="src/Temoto.Android/Temoto.Android.csproj" />
+    <Project Path="src/Temoto.Desktop/Temoto.Desktop.csproj" />
+    <Project Path="src/Temoto.Host/Temoto.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Temoto.Tests/Temoto.Tests.csproj" />
+  </Folder>
+</Solution>

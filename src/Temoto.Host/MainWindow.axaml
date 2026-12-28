@@ -1,0 +1,46 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:host="using:Temoto.Host"
+        x:Class="Temoto.Host.MainWindow" x:DataType="host:MainViewModel"
+        Title="Temoto" Icon="/Assets/temoto.ico"
+        Width="440" Height="600" MinWidth="380" MinHeight="420" WindowStartupLocation="CenterScreen">
+  <ScrollViewer>
+    <StackPanel Margin="28" Spacing="20">
+      <StackPanel Spacing="4">
+        <TextBlock Text="{Binding PcName}" FontSize="24" FontWeight="SemiBold" />
+        <SelectableTextBlock Text="{Binding Addresses}" Opacity="0.7" />
+      </StackPanel>
+      <TextBlock Text="{Binding Problem}" IsVisible="{Binding Problem, Converter={x:Static ObjectConverters.IsNotNull}}" Foreground="#D9534F" TextWrapping="Wrap" />
+
+      <StackPanel Spacing="8">
+        <TextBlock Text="Phones" FontWeight="SemiBold" />
+        <TextBlock Text="Open Temoto on a phone on the same Wi-Fi and choose this PC." IsVisible="{Binding HasNoPhones}" Opacity="0.7" TextWrapping="Wrap" />
+        <ItemsControl ItemsSource="{Binding Phones}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="host:PhoneRow">
+              <Border Padding="14,10" CornerRadius="8" Background="#14808080" Margin="0,0,0,6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel>
+                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Text="{Binding Detail}" Opacity="0.7" FontSize="12" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="Remove" Command="{Binding $parent[ItemsControl].((host:MainViewModel)DataContext).RemoveCommand}" CommandParameter="{Binding}" />
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
+
+      <StackPanel Spacing="4">
+        <ToggleSwitch Content="Let new phones ask to pair" IsChecked="{Binding AllowNewPhones}" />
+        <ToggleSwitch Content="Start with Windows" IsChecked="{Binding StartWithWindows}" />
+      </StackPanel>
+
+      <StackPanel Spacing="8" IsVisible="{Binding IsNotAdministrator}">
+        <TextBlock Opacity="0.7" TextWrapping="Wrap" Text="Windows ignores the phone in windows that run as administrator, unless Temoto does too." />
+        <Button Content="Restart as administrator" Command="{Binding RestartAsAdministratorCommand}" />
+      </StackPanel>
+    </StackPanel>
+  </ScrollViewer>
+</Window>

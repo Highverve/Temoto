@@ -1,0 +1,222 @@
+using System.Globalization;
+using Avalonia;
+using Avalonia.Media;
+using Avalonia.Media.Immutable;
+using Temoto.Client.Input;
+using Temoto.Client.Theme;
+
+namespace Temoto.Client.Deck;
+
+/// <summary>
+/// Draws the <see cref="TypedLine"/>: the caret stays in the middle and the text slides under it, with characters
+/// bouncing in and out. Positions are from the caret.
+/// </summary>
+internal sealed class TypedBar(TypedLine line)
+{
+    private const double FontSize = 19, SlideMs = 45, InMs = 280, OutMs = 240, ChipMs = 220, EdgeFade = 30, Margin = 10;
+    private const long BlinkFrom = 500, BlinkHalf = 530, BlinkFade = 120, BlinkUntil = 20_000;
+
+    private sealed class Glyph(char character, double width, long at)
+    {
+        public readonly char Char = character;
+        public readonly double Width = width;
+        public readonly long Born = at;
+        public double At, Goal;
+        public long Gone;
+    }
+
+    private readonly List<Glyph> _glyphs = [], _leaving = [];
+    private readonly Dictionary<(char, Color), FormattedText> _shapes = [];
+    private long _editAt = -100_000, _chipAt = -100_000, _last;
+    private string _chip = "";
+    private bool _hasChip;
+    private double _dim;
+    private int _dropped;
+
+    /// <summary>How many characters are bouncing in. For tests.</summary>
+    internal int Arriving(long now) => _glyphs.Count(g => now - g.Born < InMs);
+
+    /// <summary>Takes over what the line says now.</summary>
+    public void Sync(long now)
+    {
+        var text = line.Text;
+        // Off the far end unseen; to the comparison below, everything after them would look new.
+        _glyphs.RemoveRange(0, Math.Min(line.Dropped - _dropped, _glyphs.Count));
+        _dropped = line.Dropped;
+        int start = 0, end = 0;
+        while (start < Math.Min(text.Length, _glyphs.Count) && _glyphs[start].Char == text[start])
+            start++;
+        while (end < Math.Min(text.Length, _glyphs.Count) - start && _glyphs[^(end + 1)].Char == text[^(end + 1)])
+            end++;
+
+        var gone = _glyphs.GetRange(start, _glyphs.Count - end - start);
+        foreach (var glyph in gone)
+        {
+            // All at once is a wave out from the caret.
+            glyph.Gone = now + (gone.Count > 1 ? (long)Math.Min(260, Math.Abs(glyph.At) * 1.1) : 0);
+            glyph.Goal = glyph.At;
+        }
+        _leaving.AddRange(gone);
+        _glyphs.RemoveRange(start, gone.Count);
+        _glyphs.InsertRange(start, text[start..^end].Select(c => new Glyph(c, Shape(c, Colors.White).WidthIncludingTrailingWhitespace, now)));
+
+        var caret = _glyphs.Take(line.Caret).Sum(g => g.Width);
+        var x = -caret;
+        foreach (var glyph in _glyphs)
+        {
+            glyph.Goal = x;
+            x += glyph.Width;
+        }
+        if (line.LastKey is { } key)
+            (_chip, _hasChip, _chipAt) = (key, true, now);
+        else if (_hasChip)
+            (_hasChip, _chipAt) = (false, now);
+        _editAt = now;
+    }
+
+    /// <summary>Moves everything on; true while there's more to come.</summary>
+    public bool Tick(long now)
+    {
+        var step = 1 - Math.Exp(-Math.Clamp(now - _last, 0, 32) / SlideMs);
+        _last = now;
+        var isMoving = false;
+        foreach (var glyph in _glyphs)
+        {
+            if (glyph.At == glyph.Goal)
+                continue;
+            glyph.At = Math.Abs(glyph.Goal - glyph.At) < 0.1 ? glyph.Goal : glyph.At + (glyph.Goal - glyph.At) * step;
+            isMoving = true;
+        }
+        _leaving.RemoveAll(g => now - g.Gone >= OutMs);
+        double dim = line.IsStale ? 1 : 0;
+        if (_dim != dim)
+        {
+            _dim = Math.Abs(dim - _dim) < 0.02 ? dim : _dim + (dim - _dim) * step;
+            isMoving = true;
+        }
+        return isMoving || _leaving.Count > 0 || now - _editAt < 450 || now - _chipAt < ChipMs + 40 || IsBlinkFading(now);
+    }
+
+    /// <summary>How long until the caret next starts to fade, or null once it has stopped flashing.</summary>
+    public long? UntilBlink(long now)
+    {
+        var since = now - _editAt;
+        return line.Text.Length == 0 || since >= BlinkUntil ? null
+            : since < BlinkFrom ? BlinkFrom - since
+            : BlinkHalf - (since - BlinkFrom) % BlinkHalf;
+    }
+
+    /// <summary>The place in the text nearest to a point this far from the caret.</summary>
+    public int CaretAt(double x)
+    {
+        var best = 0;
+        for (var i = 0; i < _glyphs.Count; i++)
+        {
+            if (x > _glyphs[i].Goal + _glyphs[i].Width / 2)
+                best = i + 1;
+        }
+        return best;
+    }
+
+    public void Draw(DrawingContext context, Rect r, Palette palette, long now)
+    {
+        using var clip = context.PushClip(r.Deflate(new Thickness(Margin, 0)));
+        var middleX = r.Center.X + DeckLayout.CaretOffset;
+        var left = middleX - r.X - Margin;
+        var right = r.Right - Margin - middleX - DrawChip(context, r, palette, now);
+        if (_glyphs.Count == 0 && _leaving.Count == 0)
+        {
+            if (!_hasChip)
+            {
+                var hint = Shape("What you type shows here", 13, Faded(palette.Muted, 0.75 * Math.Clamp((now - _editAt) / 250.0, 0, 1)));
+                context.DrawText(hint, new Point(middleX - hint.Width / 2, r.Center.Y - hint.Height / 2));
+            }
+            return;
+        }
+
+        foreach (var glyph in _glyphs)
+        {
+            var t = Math.Clamp((now - glyph.Born) / InMs, 0, 1);
+            DrawGlyph(glyph, 1 - _dim * 0.6, OutBack(t), (1 - t) * (1 - t) * 12, 0);
+        }
+        foreach (var glyph in _leaving)
+        {
+            var t = Math.Clamp((now - glyph.Gone) / OutMs, 0, 1);
+            DrawGlyph(glyph, 1 - t, Math.Max(0, 1 - InBack(t)), t * t * 16, t * 0.5);
+        }
+
+        // It jumps with each key, then flashes.
+        var height = 23 * (1 + 0.35 * Math.Exp(-(now - _editAt) / 90.0));
+        var caret = new Rect(middleX - 1.25, r.Center.Y - height / 2, 2.5, height);
+        context.DrawRectangle(new ImmutableSolidColorBrush(Faded(palette.Accent, Blink(now) * (1 - _dim * 0.6))), null, caret, 1.25, 1.25);
+
+        void DrawGlyph(Glyph glyph, double alpha, double scale, double drop, double turn)
+        {
+            var middle = glyph.At + glyph.Width / 2;
+            alpha *= Math.Clamp((middle < 0 ? left + middle : right - middle) / EdgeFade, 0, 1);
+            if (alpha <= 0.02 || scale <= 0.02 || glyph.Char == ' ')
+                return;
+            var isMark = glyph.Char is TypedLine.Enter or TypedLine.Tab;
+            var shape = Shape(glyph.Char, Faded(isMark ? palette.Accent : palette.Text, alpha));
+            var center = new Point(middleX + middle, r.Center.Y + drop);
+            var corner = new Point(-glyph.Width / 2, -shape.Height / 2);
+            if (scale == 1 && turn == 0)
+            {
+                context.DrawText(shape, center + corner);
+                return;
+            }
+            using (context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateRotation(turn) * Matrix.CreateTranslation(center.X, center.Y)))
+                context.DrawText(shape, corner);
+        }
+    }
+
+    /// <summary>The last shortcut, popping in at the right; returns the room it takes.</summary>
+    private double DrawChip(DrawingContext context, Rect r, Palette palette, long now)
+    {
+        var t = Math.Clamp((now - _chipAt) / ChipMs, 0, 1);
+        var scale = _hasChip ? OutBack(t) : 1 - t;
+        if (scale <= 0.02 || _chip.Length == 0)
+            return 0;
+        var name = Shape(_chip, 13, palette.Accent);
+        var box = new Rect(-name.Width / 2 - 8, -12, name.Width + 16, 24);
+        using (context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(r.Right - Margin - box.Width / 2, r.Center.Y)))
+        {
+            context.DrawRectangle(new ImmutableSolidColorBrush(Faded(palette.Accent, 0.16)), null, box, 12, 12);
+            context.DrawText(name, new Point(-name.Width / 2, -name.Height / 2));
+        }
+        return (box.Width + 4) * Math.Min(1, scale);
+    }
+
+    private double Blink(long now)
+    {
+        var since = now - _editAt;
+        if (since is < BlinkFrom or >= BlinkUntil)
+            return 1;
+        var at = (since - BlinkFrom) % (2 * BlinkHalf);
+        var isGoing = at < BlinkHalf;
+        var faded = Math.Clamp((at - (isGoing ? 0 : BlinkHalf)) / (double)BlinkFade, 0, 1);
+        return isGoing ? 1 - faded : faded;
+    }
+
+    private bool IsBlinkFading(long now) =>
+        _glyphs.Count > 0 && now - _editAt is >= BlinkFrom and < BlinkUntil && (now - _editAt - BlinkFrom) % BlinkHalf < BlinkFade + 20;
+
+    // Past the full size, then back to it.
+    private static double OutBack(double t) => t >= 1 ? 1 : 1 + 2.9 * Math.Pow(t - 1, 3) + 1.9 * Math.Pow(t - 1, 2);
+    private static double InBack(double t) => 2.9 * t * t * t - 1.9 * t * t;
+
+    // In steps, so that shapes can be kept.
+    private static Color Faded(Color color, double alpha) => new((byte)(color.A * Math.Round(Math.Clamp(alpha, 0, 1) * 16) / 16), color.R, color.G, color.B);
+
+    private FormattedText Shape(char character, Color color)
+    {
+        if (_shapes.TryGetValue((character, color), out var made))
+            return made;
+        if (_shapes.Count > 800)
+            _shapes.Clear();
+        return _shapes[(character, color)] = Shape(character.ToString(), FontSize, color);
+    }
+
+    private static FormattedText Shape(string text, double size, Color color) =>
+        new(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Typeface.Default, size, new ImmutableSolidColorBrush(color));
+}

@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <RootNamespace>Temoto.Droid</RootNamespace>
+    <ApplicationId>com.highverve.temoto</ApplicationId>
+    <ApplicationVersion>3</ApplicationVersion>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <!-- A whole APK even in Debug, as it's sideloaded (no Fast Deployment). -->
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <!-- Android Studio's usual place, for builds outside Visual Studio. -->
+    <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == '' And Exists('$(LOCALAPPDATA)/Android/Sdk')">$(LOCALAPPDATA)/Android/Sdk</AndroidSdkDirectory>
+  </PropertyGroup>
+
+  <!-- One key for every build, or an update is refused as a conflict. Git-ignored; keep a copy. -->
+  <PropertyGroup Condition="Exists('$(MSBuildProjectDirectory)/signing/temoto.keystore')">
+    <AndroidKeyStore>True</AndroidKeyStore>
+    <AndroidSigningKeyStore>$(MSBuildProjectDirectory)/signing/temoto.keystore</AndroidSigningKeyStore>
+    <AndroidSigningStorePass>android</AndroidSigningStorePass>
+    <AndroidSigningKeyAlias>androiddebugkey</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>android</AndroidSigningKeyPass>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Android" Version="$(AvaloniaVersion)" />
+    <!-- Newer than Avalonia asks for: 2.88's native library lacks the 16 KB pages newer phones need. -->
+    <PackageReference Include="SkiaSharp" Version="3.119.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.1" />
+    <ProjectReference Include="..\Temoto.Client\Temoto.Client.csproj" />
+  </ItemGroup>
+</Project>

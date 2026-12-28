@@ -1,0 +1,278 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:c="using:Temoto.Client"
+             x:Class="Temoto.Client.SettingsView" x:DataType="c:MainViewModel">
+  <!-- Nothing here may open a popup (ComboBox, flyout, tooltip) or Android's keyboard: neither turns with the page. -->
+  <UserControl.Styles>
+    <Style Selector="TextBlock.section">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource DeckAccent}" />
+      <Setter Property="Margin" Value="0,18,0,2" />
+    </Style>
+    <Style Selector="TextBlock.note">
+      <Setter Property="Foreground" Value="{DynamicResource DeckMuted}" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{DynamicResource DeckPad}" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16,12" />
+    </Style>
+    <Style Selector="Button">
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Padding" Value="16,8" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.page">
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Background" Value="{DynamicResource DeckPad}" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16,12" />
+      <Setter Property="Margin" Value="0,0,0,8" />
+    </Style>
+    <Style Selector="Button.back">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Padding" Value="10" />
+    </Style>
+    <Style Selector="ListBox">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="AutoScrollToSelectedItem" Value="False" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
+      <Setter Property="ItemsPanel">
+        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="ListBoxItem">
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="Padding" Value="16,0" />
+      <Setter Property="Margin" Value="0,0,8,8" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="Background" Value="{DynamicResource DeckKey}" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource DeckAccent}" />
+      <Setter Property="Foreground" Value="{DynamicResource DeckOnAccent}" />
+    </Style>
+    <Style Selector="ToggleSwitch">
+      <Setter Property="OnContent" Value="{x:Null}" />
+      <Setter Property="OffContent" Value="{x:Null}" />
+      <Setter Property="HorizontalAlignment" Value="Right" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Grid.row">
+      <Setter Property="MinHeight" Value="48" />
+    </Style>
+    <Style Selector="Grid.row > TextBlock">
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
+  </UserControl.Styles>
+
+  <Border Background="{DynamicResource DeckBackground}">
+    <Grid RowDefinitions="Auto,*" Margin="{Binding $parent[c:MainView].PageInsets}">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10,12,6">
+        <Button Classes="back" IsVisible="{Binding !IsHome}" Command="{Binding GoBackCommand}">
+          <Path Data="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" Fill="{DynamicResource DeckMuted}" />
+        </Button>
+        <TextBlock Grid.Column="1" Text="{Binding PageTitle}" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0" />
+        <Button Grid.Column="2" Content="Done" Classes="accent" Command="{Binding CloseSettingsCommand}" />
+      </Grid>
+      <ScrollViewer x:Name="Page" Grid.Row="1">
+        <StackPanel x:Name="Sheet" MaxWidth="620" Margin="20,6,20,32" Spacing="8">
+
+          <ItemsControl ItemsSource="{Binding Pages}" IsVisible="{Binding IsHome}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="c:PageRow">
+                <Button Classes="page" Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).OpenPageCommand}" CommandParameter="{Binding Page}">
+                  <Grid ColumnDefinitions="Auto,16,*,Auto">
+                    <Panel Width="24" VerticalAlignment="Center">
+                      <Path Data="{Binding Icon}" Fill="{DynamicResource DeckAccent}" MaxWidth="24" MaxHeight="24" Stretch="Uniform" HorizontalAlignment="Center" />
+                    </Panel>
+                    <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" />
+                      <TextBlock Classes="note" Text="{Binding Detail}" />
+                    </StackPanel>
+                    <Path Grid.Column="3" Data="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" Fill="{DynamicResource DeckMuted}" VerticalAlignment="Center" />
+                  </Grid>
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Pc}}">
+            <Border Classes="card" IsVisible="{Binding IsPairing}">
+              <StackPanel Spacing="10">
+                <TextBlock Text="{Binding PairingText}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding Status.Digits}" FontSize="42" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                <Grid ColumnDefinitions="*,10,*">
+                  <Button Content="Cancel" HorizontalAlignment="Stretch" Command="{Binding CancelPairingCommand}" />
+                  <Button Grid.Column="2" Classes="accent" Content="Codes match" HorizontalAlignment="Stretch"
+                          IsEnabled="{Binding CanConfirmCode}" Command="{Binding ConfirmCodeCommand}" />
+                </Grid>
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="note" Text="{Binding Status.Problem}" IsVisible="{Binding Status.Problem, Converter={x:Static ObjectConverters.IsNotNull}}" />
+            <ItemsControl ItemsSource="{Binding Pcs}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="c:PcRow">
+                  <Border Classes="card" Margin="0,0,0,8">
+                    <Grid ColumnDefinitions="*,Auto,8,Auto">
+                      <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Classes="note" Text="{Binding Detail}" />
+                      </StackPanel>
+                      <Button Grid.Column="1" Content="Forget" IsVisible="{Binding IsKnown}"
+                              Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).ForgetCommand}" CommandParameter="{Binding}" />
+                      <Button Grid.Column="3" Classes="accent" Content="{Binding IsKnown, Converter={x:Static c:Converters.ConnectOrPair}}" IsVisible="{Binding !IsConnected}"
+                              Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).ConnectCommand}" CommandParameter="{Binding}" />
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Classes="note" Text="Run Temoto on your PC, on the same Wi-Fi, and it appears here." IsVisible="{Binding !Pcs.Count}" />
+            <ToggleButton Content="Enter an address instead" IsChecked="{Binding IsEnteringAddress}" MinHeight="44" Padding="16,8" VerticalContentAlignment="Center" CornerRadius="8" />
+            <Border Classes="card" IsVisible="{Binding IsEnteringAddress}">
+              <StackPanel Spacing="10" MaxWidth="320">
+                <TextBlock Classes="note" Text="The PC shows its address in the Temoto window." />
+                <TextBlock Text="{Binding Address, StringFormat='{}{0}▏'}" FontSize="24" HorizontalAlignment="Center" />
+                <ItemsControl ItemsSource="{Binding AddressKeys}">
+                  <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><UniformGrid Columns="3" /></ItemsPanelTemplate>
+                  </ItemsControl.ItemsPanel>
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="x:String">
+                      <Button Content="{Binding}" FontSize="18" Margin="3" HorizontalAlignment="Stretch"
+                              Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).TypeAddressCommand}" CommandParameter="{Binding}" />
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Classes="accent" Content="Connect" HorizontalAlignment="Stretch" Command="{Binding ConnectToAddressCommand}" />
+              </StackPanel>
+            </Border>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Look}}">
+            <ListBox ItemsSource="{Binding ThemeModes}" SelectedItem="{Binding Settings.ThemeMode}" />
+            <TextBlock Text="Theme" />
+            <ListBox ItemsSource="{Binding Themes}" SelectedItem="{Binding SelectedTheme}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="c:ThemeOption">
+                  <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Border Width="22" Height="22" CornerRadius="11" Background="{Binding Background}" BorderBrush="{DynamicResource DeckMuted}" BorderThickness="1">
+                      <Ellipse Width="10" Height="10" Fill="{Binding Accent}" />
+                    </Border>
+                    <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="Accent color" />
+            <ListBox ItemsSource="{Binding Accents}" SelectedItem="{Binding SelectedAccent}">
+              <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="c:AccentOption">
+                  <Panel MinWidth="24">
+                    <Ellipse Width="24" Height="24" Fill="{Binding Brush}" />
+                    <TextBlock Text="{Binding Label}" VerticalAlignment="Center" />
+                  </Panel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock Text="Background" />
+            <ListBox ItemsSource="{Binding Backdrops}" SelectedItem="{Binding SelectedBackdrop}" />
+            <Grid Classes="row" ColumnDefinitions="*,Auto" IsVisible="{Binding SelectedBackdrop, Converter={x:Static c:Converters.HasBackdrop}}">
+              <TextBlock Text="Animate the background" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.AnimateBackdrop}" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Layout}}">
+            <TextBlock Text="Orientation" />
+            <ListBox ItemsSource="{Binding Orientations}" SelectedItem="{Binding Settings.Orientation}" />
+            <TextBlock Text="{Binding Settings.PortraitKeyboardShare, StringFormat='Keyboard size, portrait: {0:0}%'}" />
+            <Slider Minimum="35" Maximum="65" Value="{Binding Settings.PortraitKeyboardShare}" />
+            <TextBlock Text="{Binding Settings.LandscapeKeyboardShare, StringFormat='Keyboard size, landscape: {0:0}%'}" />
+            <Slider Minimum="35" Maximum="65" Value="{Binding Settings.LandscapeKeyboardShare}" />
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Show drag handles" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.DragHandles}" />
+            </Grid>
+            <TextBlock Classes="note" Text="Drag a handle to move the keyboard, pad, buttons or scroll wheel. Portrait and landscape are remembered separately." />
+            <Button Content="Reset both layouts" Command="{Binding ResetLayoutCommand}" />
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Keep the screen on" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.KeepScreenOn}" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Keyboard}}">
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Show what I type" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.ShowTyped}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Number row" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.NumberRow}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Show letters above the finger" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.KeyPreview}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Vibrate on press" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.Haptics}" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Mouse}}">
+            <TextBlock Text="{Binding Settings.PointerSpeed, StringFormat='Pointer speed: {0:0.0}×'}" />
+            <Slider Minimum="0.3" Maximum="3" Value="{Binding Settings.PointerSpeed}" />
+            <TextBlock Text="{Binding Settings.Acceleration, StringFormat='Acceleration: {0:P0}'}" />
+            <Slider Minimum="0" Maximum="1" Value="{Binding Settings.Acceleration}" />
+            <TextBlock Text="{Binding Settings.ScrollSpeed, StringFormat='Scroll speed: {0:0.0}×'}" />
+            <Slider Minimum="0.3" Maximum="3" Value="{Binding Settings.ScrollSpeed}" />
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Smooth scrolling" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.SmoothScroll}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Reverse two-finger scrolling" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.InvertTwoFingerScroll}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Tap to click" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.TapToClick}" />
+            </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Tap, then drag, to drag" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.TapAndDrag}" />
+            </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.About}}">
+            <TextBlock Text="{Binding Version}" FontSize="16" />
+            <TextBlock Classes="section" Text="Last crash" />
+            <TextBlock Classes="note" Text="None." IsVisible="{Binding Crash, Converter={x:Static ObjectConverters.IsNull}}" />
+            <Border Classes="card" IsVisible="{Binding Crash, Converter={x:Static ObjectConverters.IsNotNull}}">
+              <StackPanel Spacing="10">
+                <TextBlock Text="{Binding Crash}" FontSize="11" TextWrapping="Wrap" />
+                <Button Content="Clear" Command="{Binding ClearCrashCommand}" />
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="section" Text="Recent stops" />
+            <TextBlock Classes="note" Text="{Binding RecentStops}" />
+            <TextBlock Classes="note" Text="When and why Android last ended the app. All of this stays on this phone." />
+          </StackPanel>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Border>
+</UserControl>

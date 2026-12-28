@@ -1,0 +1,26 @@
+<img src="design/icons/6g-enso-key.svg" width="96" alt="">
+
+# Temoto
+
+Use an Android phone as the keyboard and mouse of a Windows PC on the same Wi-Fi. *Temoto* (手元) is Japanese for "at hand".
+
+- A full keyboard with PC keys, a trackpad, mouse buttons and a scroll wheel
+- Drag them into the layout you like, with separate ones for portrait and landscape
+- Themes, accent colors and animated backgrounds, light or dark
+- Encrypted, and only for phones you've paired by comparing a six-digit code
+
+## Getting started
+
+1. Run `Temoto.exe` on the PC and allow it through Windows Firewall on **private** networks.
+2. Install `Temoto.apk` on the phone, open it and choose the PC.
+3. Check that both show the same code, and choose **Codes match** on both.
+
+## Building
+
+Run `package.cmd`. It needs the .NET 10 SDK with the Android workload, and the Android SDK, and puts both apps in `dist`.
+
+The [guide](docs/guide.md) covers every control, the projects and how it works.
+
+## License
+
+[MIT](LICENSE)

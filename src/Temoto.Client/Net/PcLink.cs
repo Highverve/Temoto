@@ -39,6 +39,8 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
 
     /// <summary>A picture of the PC's screen came; raised off the UI thread, and the next comes once this returns.</summary>
     public event Action<Message.View>? Viewed;
+    /// <summary>Where the PC's pointer is, a <see cref="Message.Pointer"/>, or what it looks like, a <see cref="Message.PointerShape"/>; not on the UI's thread either.</summary>
+    public event Action<Message>? Pointed;
 
     /// <summary>Queues input for the PC; dropped while there's no connection.</summary>
     public void Send(Message message) => _outgoing?.Writer.TryWrite(message);
@@ -283,6 +285,8 @@ public sealed class PcLink(X509Certificate2 certificate, ClientSettings settings
             var message = await Message.ReadAsync(tls, silence.Token, withViews: true);
             if (message is null)
                 return;
+            if (message is Message.Pointer or Message.PointerShape)
+                Pointed?.Invoke(message);
             if (message is not Message.View view)
                 continue;
             Viewed?.Invoke(view);

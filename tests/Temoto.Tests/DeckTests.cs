@@ -119,6 +119,185 @@ public sealed class DeckTests
         Assert.Single(keys, k => !k.Down);
     });
 
+    private static async Task TypeTestQ(Screen s)
+    {
+        s.Deck.SetStatus("DESK", true);
+        foreach (var key in new[] { "key4.4", "key4.2", "key3.1", "key4.4", "key1.2", "key4.0", "key1.2", "key4.1", "key4.2" }) // "test q we"
+            await s.Tap(key);
+        await s.Frames(300);
+        s.Sent.Clear();
+    }
+
+    private static async Task SlideTo(Screen s, Point from, Point to)
+    {
+        for (var i = 1; i <= 6; i++)
+        {
+            s.Window.MouseMove(from + (to - from) * (i / 6.0));
+            await s.Frames(16);
+        }
+    }
+
+    private static int Backspaces(Screen s) => s.Sent.Count(m => m is Message.Key { Which: PcKey.Backspace, Down: true });
+
+    [Fact]
+    public Task Holding_backspace_and_sliding_deletes_words() => Run(async s =>
+    {
+        await TypeTestQ(s);
+        var key = s.Find("key2.8");
+        s.Window.MouseDown(key, MouseButton.Left);
+        await s.Frames(420);
+        Assert.Equal((0, false), s.Deck.Sliding);
+        Assert.Empty(s.Sent); // only holding it does nothing
+        await SlideTo(s, key, key - new Point(55, 0));
+        await s.Frames(200);
+        Assert.Equal((2, false), s.Deck.Sliding);
+        Assert.Equal(4, s.Deck.Typed.Selected); // "q we"
+        await s.Shot("slide-two");
+        s.Window.MouseDown(s.Find("left"), MouseButton.Right); // a second button is all a mouse has; nothing comes of it
+        s.Window.MouseUp(key - new Point(55, 0), MouseButton.Left);
+        Assert.Equal(1, Backspaces(s));
+        Assert.Equal("test ", s.Deck.Typed.Text);
+        Assert.Null(s.Deck.Sliding);
+        await s.Frames(80);
+        await s.Shot("slide-closing");
+        await s.Frames(200);
+        await s.Tap("key4.0");
+        Assert.Equal("test q", s.Deck.Typed.Text);
+    });
+
+    [Fact]
+    public Task Sliding_back_keeps_the_words_and_past_the_middle_it_runs_on() => Run(async s =>
+    {
+        await TypeTestQ(s);
+        var key = s.Find("key2.8");
+        s.Window.MouseDown(key, MouseButton.Left);
+        await SlideTo(s, key, key - new Point(320, 0)); // at once, without holding first
+        await s.Frames(250);
+        var before = s.Deck.Sliding!.Value.Words;
+        Assert.InRange(before, 8, 40);
+        await s.Frames(400);
+        await s.Shot("slide-far");
+        Assert.InRange(s.Deck.Sliding!.Value.Words, before + 2, before + 12);
+        Assert.True(s.Deck.Typed.Beyond > 5);
+        await SlideTo(s, key - new Point(320, 0), key);
+        await s.Frames(1500);
+        Assert.Equal((0, false), s.Deck.Sliding);
+        s.Window.MouseUp(key, MouseButton.Left);
+        Assert.Equal(0, Backspaces(s));
+        Assert.Equal(("test q we", 9, false), (s.Deck.Typed.Text, s.Deck.Typed.Caret, s.Deck.Typed.IsStale));
+    });
+
+    [Fact]
+    public Task Sliding_up_highlights_to_copy_cut_or_paste() => Run(async s =>
+    {
+        await TypeTestQ(s);
+        var key = s.Find("key2.8");
+        async Task Highlight()
+        {
+            s.Window.MouseDown(key, MouseButton.Left);
+            await s.Frames(420);
+            await SlideTo(s, key, key - new Point(30, 0));
+            await SlideTo(s, key - new Point(30, 0), key - new Point(30, 75));
+            await s.Frames(250);
+            Assert.Equal((1, true), s.Deck.Sliding);
+            await s.Shot("slide-up");
+            s.Window.MouseUp(key - new Point(30, 75), MouseButton.Left);
+            await s.Frames(300);
+        }
+        void Press(string action)
+        {
+            s.Sent.Clear();
+            s.Window.MouseDown(s.Deck.FindAction(action)!.Value, MouseButton.Left);
+            s.Window.MouseUp(s.Deck.FindAction(action)!.Value, MouseButton.Left);
+        }
+        Message[] Shortcut(string letter) => [new Message.Key(PcKey.Ctrl, true), new Message.Text(letter), new Message.Key(PcKey.Ctrl, false)];
+
+        await Highlight();
+        Assert.Equal(0, Backspaces(s));
+        Assert.Equal(2, s.Deck.Typed.Selected);
+        await s.Shot("actions");
+        Press("Copy");
+        Assert.Equal(Shortcut("c"), s.Sent);
+        Assert.True(s.Deck.Typed.HasSelection);
+        await s.Tap("left"); // somewhere else, to paste there
+        Press("Copy");
+        Assert.Empty(s.Sent); // with nothing highlighted it would stop what's running in a terminal
+        Press("Paste");
+        Assert.Equal(Shortcut("v"), s.Sent);
+        Assert.Null(s.Deck.FindAction("Paste"));
+
+        foreach (var letter in new[] { "key4.4", "key1.2", "key4.0" })
+            await s.Tap(letter);
+        await Highlight();
+        Press("Cut");
+        Assert.Equal(Shortcut("x"), s.Sent);
+        Assert.Equal("wet ", s.Deck.Typed.Text); // with the "we" pasted before
+        Press("Paste"); // in the same place: it all comes back
+        Assert.Equal(("wet q", false), (s.Deck.Typed.Text, s.Deck.Typed.IsStale));
+        await Highlight();
+        Press("Cut");
+        Press(""); // close
+        Assert.Empty(s.Sent);
+        Assert.Null(s.Deck.FindAction("Copy"));
+
+        await Highlight();
+        await s.Tap("left"); // clicking away with nothing copied puts them away
+        Assert.Null(s.Deck.FindAction("Copy"));
+        await s.Tap("key4.0");
+        await Highlight();
+        await s.Tap("key4.1"); // typing replaces it
+        Assert.Equal(("w", false), (s.Deck.Typed.Text, s.Deck.Typed.HasSelection));
+        Assert.Null(s.Deck.FindAction("Copy"));
+
+        s.Settings.ShowTyped = false; // over the top row of keys instead
+        s.Platform.Hold(90);
+        await s.Frames(600);
+        key = s.Find("key2.8");
+        s.Window.MouseDown(key, MouseButton.Left);
+        await s.Frames(420);
+        await SlideTo(s, key, key + new Point(0, -60)); // turned, left is up
+        await SlideTo(s, key + new Point(0, -60), key + new Point(75, -60));
+        await s.Frames(200);
+        Assert.Equal(true, s.Deck.Sliding?.IsHighlighter);
+        await s.Shot("slide-landscape");
+        s.Window.MouseUp(key + new Point(75, -60), MouseButton.Left);
+        await s.Frames(300);
+        await s.Shot("actions-landscape");
+        Press("Cut");
+        Assert.Equal(Shortcut("x"), s.Sent);
+    });
+
+    [Fact]
+    public Task Backspace_is_still_a_key() => Run(async s =>
+    {
+        await TypeTestQ(s);
+        await s.Tap("key2.8");
+        Assert.Equal([new Message.Key(PcKey.Backspace, true), new Message.Key(PcKey.Backspace, false)], s.Sent);
+        Assert.Equal("test q w", s.Deck.Typed.Text);
+        s.Sent.Clear();
+        s.Deck.HoldForTest("key2.8", 7);
+        await s.Tap("key4.0"); // the next finger's down before this one's up: the order holds
+        s.Deck.LiftForTest(7);
+        Assert.Equal("test q q", s.Deck.Typed.Text);
+        await s.Tap("key5.2"); // Ctrl: a word, as ever
+        await s.Tap("key2.8");
+        Assert.Equal("test q ", s.Deck.Typed.Text);
+        s.Settings.BackspaceSlider = false;
+        s.Sent.Clear();
+        await s.Tap("key2.8", hold: 700);
+        Assert.True(Backspaces(s) > 3);
+        s.Settings.BackspaceSlider = true;
+        s.Sent.Clear();
+        s.Window.MouseDown(s.Find("key2.8"), MouseButton.Left);
+        await s.Frames(420);
+        s.Window.MouseMove(s.Find("key2.8") - new Point(60, 0));
+        await s.Frames(100);
+        s.Model.ShowSettings(false); // whatever interrupts it deletes nothing
+        s.Window.MouseUp(s.Find("key2.8") - new Point(60, 0), MouseButton.Left);
+        Assert.Equal(0, Backspaces(s));
+        Assert.False(s.Deck.Typed.HasSelection);
+    });
+
     [Fact]
     public Task Swapping_takes_two_taps() => Run(async s =>
     {
@@ -353,12 +532,16 @@ public sealed class DeckTests
         Assert.Null(Asked()); // nobody to ask
         s.Deck.SetStatus("DESK", true);
         Assert.Null(Asked()); // an earlier version, which would hang up
-        s.Deck.SetStatus("DESK", true, Viewing.Placed);
+        s.Deck.SetStatus("DESK", true, Viewing.Pointed);
         var at1 = Asked()!;
         Assert.InRange(at1.Width, 250, 411 * 1.5);
 
         using (var screen = new ScreenView())
-            s.Deck.ShowView(screen.Next(at1.Width, at1.Height)!);
+        {
+            s.Deck.ShowView(screen.Next(at1.Width, at1.Height, withPointer: false)!);
+            foreach (var news in screen.Pointer())
+                s.Deck.ShowPointer(news);
+        }
         await s.Frames(50);
         await s.Shot("view");
 
@@ -426,6 +609,141 @@ public sealed class DeckTests
         Assert.Equal(s.Sent.OfType<Message.Watch>().Last().Width, s.Deck.Sight!.Value.Picture.Width); // and it settled
     });
 
+    /// <summary>A blue picture, red in its middle, where the PC's mouse is.</summary>
+    private static byte[] MarkedPicture(Message.Watch asked)
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(asked.Width, asked.Height);
+        using var canvas = new SkiaSharp.SKCanvas(bitmap);
+        canvas.Clear(new SkiaSharp.SKColor(0, 0, 200));
+        using var red = new SkiaSharp.SKPaint { Color = new(255, 0, 0) };
+        canvas.DrawRect(asked.Width / 2f - 6, asked.Height / 2f - 6, 12, 12, red);
+        return bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray();
+    }
+
+    /// <summary>The middle of all of a color on the pad, from the pad's own.</summary>
+    private static Vector Mark(Screen s, Func<SkiaSharp.SKColor, bool> isIt)
+    {
+        var file = new MemoryStream();
+        s.Window.CaptureRenderedFrame()!.Save(file);
+        using var shot = SkiaSharp.SKBitmap.Decode(file.ToArray());
+        var scale = shot.Width / s.Window.ClientSize.Width;
+        var pad = s.Find("pad");
+        var (sum, count) = (default(Vector), 0);
+        for (var y = -90; y <= 90; y++)
+        for (var x = -90; x <= 90; x++)
+        {
+            if (!isIt(shot.GetPixel((int)((pad.X + x) * scale), (int)((pad.Y + y) * scale))))
+                continue;
+            sum += new Vector(x, y);
+            count++;
+        }
+        Assert.True(count > 20, "no mark on the pad");
+        return sum / count;
+    }
+
+    private static bool IsRed(SkiaSharp.SKColor c) => c is { Red: > 180, Green: < 90, Blue: < 90 };
+    private static bool IsGreen(SkiaSharp.SKColor c) => c is { Red: < 90, Green: > 180, Blue: < 90 };
+
+    [Fact]
+    public Task Without_following_the_mouse_stays_in_the_middle_of_every_frame() => Run(async s =>
+    {
+        s.Settings.SmoothView = false;
+        s.Deck.SetStatus("DESK", true, Viewing.Placed);
+        s.Settings.ShowView = true;
+        await s.Frames(500);
+        var asked = s.Sent.OfType<Message.Watch>().Last();
+        var image = MarkedPicture(asked);
+        s.Deck.ShowView(new(asked.Width, asked.Height, image, (0, 0)));
+        await s.Frames(300);
+        for (var i = 1; i <= 12; i++)
+        {
+            s.Deck.ShowView(new(asked.Width, asked.Height, image, (i * 25, 0)));
+            Dispatcher.UIThread.RunJobs(); // the picture's in, and the view hasn't had a frame to move on to it
+            Assert.Equal(default, s.Deck.PictureOff);
+            Assert.InRange(Mark(s, IsRed).Length, 0, 1.5);
+        }
+    });
+
+    [Fact]
+    public Task The_pointer_is_drawn_where_it_is_now_not_where_the_picture_was_taken() => Run(async s =>
+    {
+        s.Deck.SetStatus("DESK", true, Viewing.Pointed);
+        s.Settings.ShowView = true;
+        await s.Frames(500);
+        var asked = s.Sent.OfType<Message.Watch>().Last();
+        Assert.Equal(Viewing.Pointed, asked.How);
+        using var shape = new SkiaSharp.SKBitmap(11, 11);
+        shape.Erase(new SkiaSharp.SKColor(0, 255, 0));
+        s.Deck.ShowPointer(new Message.PointerShape(5, 5, shape.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray()));
+        s.Deck.ShowPointer(new Message.Pointer(100, 100));
+        s.Deck.ShowView(new(asked.Width, asked.Height, MarkedPicture(asked), (100, 100)));
+        await s.Frames(300);
+        Assert.InRange(Mark(s, IsGreen).Length, 0, 1.5);
+        s.Deck.ShowPointer(new Message.Pointer(130, 100)); // and no new picture
+        await s.Frames(1500);
+        var (pointer, picture) = (Mark(s, IsGreen), Mark(s, IsRed));
+        Assert.InRange(pointer.Length, 0, 1.5);
+        Assert.InRange((pointer - picture).X, 28, 32); // the zoom is 1
+        s.Deck.ShowPointer(new Message.PointerShape(0, 0, []));
+        await s.Frames(50);
+        Assert.ThrowsAny<Exception>(() => Mark(s, IsGreen)); // hidden, as over a video
+    });
+
+    /// <summary>The PC's mouse goes at a steady speed; news of it comes unevenly, and pictures seldom and late.</summary>
+    [Theory, InlineData(300, 0.5), InlineData(900, 0.5), InlineData(900, 0), InlineData(900, 1), InlineData(2000, 0.5)]
+    public Task A_steady_mouse_makes_for_a_steady_view(int speed, double smoothness) => Run(async s =>
+    {
+        s.Settings.ViewSmoothness = smoothness;
+        s.Deck.SetStatus("DESK", true, Viewing.Pointed);
+        s.Settings.ShowView = true;
+        await s.Frames(500);
+        var asked = s.Sent.OfType<Message.Watch>().Last();
+        using var bitmap = new SkiaSharp.SKBitmap(90, 80);
+        var image = bitmap.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 50).ToArray();
+        var random = new Random(4);
+        var arrivals = new PriorityQueue<Action, double>();
+        int At(double ms) => (int)(speed * ms / 1000);
+        for (var t = 0.0; t < 3000; t += 15.6)
+        {
+            var at = At(t);
+            arrivals.Enqueue(() => s.Deck.ShowPointer(new Message.Pointer(at, 0)), t + 5 + 6 * random.NextDouble());
+        }
+        for (var t = 0.0; t < 3000; t += 42)
+        {
+            var at = At(t);
+            arrivals.Enqueue(() => s.Deck.ShowView(new(asked.Width, asked.Height, image, (at, 0))), t + 45 + 12 * random.NextDouble());
+        }
+        List<(double Camera, double Pointer)> path = [];
+        for (var t = 0.0; t < 2900; t += 1000 / 60.0)
+        {
+            while (arrivals.TryPeek(out var arrive, out var when) && when <= t)
+            {
+                arrivals.Dequeue();
+                arrive();
+            }
+            Dispatcher.UIThread.RunJobs();
+            s.Deck.ViewFrame(1000 / 60.0);
+            if (t > 1000)
+                path.Add((s.Deck.Sight!.Value.Shown.Center.X, s.Deck.PointerAt!.Value.X));
+        }
+        double Unevenness(Func<(double Camera, double Pointer), double> of)
+        {
+            var steps = path.Zip(path.Skip(1), (a, b) => of(b) - of(a)).ToList();
+            return Math.Sqrt(steps.Average(d => Math.Pow(d - speed / 60.0, 2))) / (speed / 60.0);
+        }
+        var (view, pointer) = (Unevenness(p => p.Camera), Unevenness(p => p.Pointer));
+        var last = path[^1];
+        Report($"{speed} px/s at {smoothness}: view {view:P0}, pointer {pointer:P0}, pointer {At(2900) - last.Pointer:0} px late, view {last.Pointer - last.Camera:0} behind it\n");
+        Assert.InRange(view, 0, 0.2);
+        Assert.InRange(pointer, 0, 0.2);
+    });
+
+    private static void Report(string line)
+    {
+        if (Environment.GetEnvironmentVariable("TEMOTO_SHOTS") is { } folder)
+            File.AppendAllText(Path.Combine(folder, "steady.txt"), line);
+    }
+
     [Fact]
     public Task The_view_comes_to_rest_on_the_mouse() => Run(async s =>
     {
@@ -435,7 +753,7 @@ public sealed class DeckTests
         s.Settings.ShowView = true;
         await s.Frames(500);
         var asked = s.Sent.OfType<Message.Watch>().Last();
-        Assert.True(asked.Placed);
+        Assert.Equal(Viewing.Placed, asked.How);
         s.Deck.ShowView(new(asked.Width, asked.Height, image, (100, 100)));
         await s.Frames(50);
         s.Deck.ShowView(new(asked.Width, asked.Height, image, (140, 100)));

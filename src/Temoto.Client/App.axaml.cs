@@ -30,6 +30,7 @@ public sealed class App : Application
             _link = new PcLink(certificate, _store.Current, platform.DeviceName, action => Dispatcher.UIThread.Post(action));
             var view = _view = new MainView(new MainViewModel(_store.Current, _link, platform.RecentStops), platform, _link.Send);
             _link.Viewed += view.ShowView;
+            _link.Pointed += view.ShowPointer;
             switch (ApplicationLifetime)
             {
                 case IClassicDesktopStyleApplicationLifetime desktop:

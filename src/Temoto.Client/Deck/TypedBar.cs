@@ -23,7 +23,19 @@ internal sealed class TypedBar(TypedLine line)
         public readonly long Born = at;
         public double At, Goal;
         public long Gone;
+        /// <summary>How far it's marked as selected, 0 to 1.</summary>
+        public double Mark;
     }
+
+    /// <summary>Stands for a selected word that wasn't typed here, so only the PC knows it.</summary>
+    private const char Unknown = '\uE000';
+    private const double UnknownWidth = 38;
+    private static readonly Color Strike = Color.Parse("#E5534B");
+
+    /// <summary>What's selected is about to go, so it's struck out; otherwise it's highlighted.</summary>
+    public bool IsStruck { get; set; }
+    private (int From, int To) _marked;
+    private double _struck;
 
     private readonly List<Glyph> _glyphs = [], _leaving = [];
     private readonly Dictionary<(char, Color), FormattedText> _shapes = [];
@@ -39,7 +51,9 @@ internal sealed class TypedBar(TypedLine line)
     /// <summary>Takes over what the line says now.</summary>
     public void Sync(long now)
     {
-        var text = line.Text;
+        var text = new string(Unknown, line.Beyond) + line.Text;
+        var place = line.Beyond > 0 ? 0 : line.Caret - line.Selected;
+        _marked = (place, line.Beyond + line.Caret);
         // Off the far end unseen; to the comparison below, everything after them would look new.
         _glyphs.RemoveRange(0, Math.Min(line.Dropped - _dropped, _glyphs.Count));
         _dropped = line.Dropped;
@@ -58,9 +72,9 @@ internal sealed class TypedBar(TypedLine line)
         }
         _leaving.AddRange(gone);
         _glyphs.RemoveRange(start, gone.Count);
-        _glyphs.InsertRange(start, text[start..^end].Select(c => new Glyph(c, Shape(c, Colors.White).WidthIncludingTrailingWhitespace, now)));
+        _glyphs.InsertRange(start, text[start..^end].Select(c => new Glyph(c, c == Unknown ? UnknownWidth : Shape(c, Colors.White).WidthIncludingTrailingWhitespace, now)));
 
-        var caret = _glyphs.Take(line.Caret).Sum(g => g.Width);
+        var caret = _glyphs.Take(place).Sum(g => g.Width);
         var x = -caret;
         foreach (var glyph in _glyphs)
         {
@@ -80,8 +94,21 @@ internal sealed class TypedBar(TypedLine line)
         var step = Ease.Toward(Math.Clamp(now - _last, 0, 32), SlideMs);
         _last = now;
         var isMoving = false;
-        foreach (var glyph in _glyphs)
+        double struck = IsStruck ? 1 : 0;
+        if (_struck != struck)
         {
+            _struck = Math.Abs(struck - _struck) < 0.02 ? struck : _struck + (struck - _struck) * step;
+            isMoving = true;
+        }
+        for (var i = 0; i < _glyphs.Count; i++)
+        {
+            var glyph = _glyphs[i];
+            double mark = i >= _marked.From && i < _marked.To ? 1 : 0;
+            if (glyph.Mark != mark)
+            {
+                glyph.Mark = Math.Abs(mark - glyph.Mark) < 0.02 ? mark : glyph.Mark + (mark - glyph.Mark) * step;
+                isMoving = true;
+            }
             if (glyph.At == glyph.Goal)
                 continue;
             glyph.At = Math.Abs(glyph.Goal - glyph.At) < 0.1 ? glyph.Goal : glyph.At + (glyph.Goal - glyph.At) * step;
@@ -134,11 +161,15 @@ internal sealed class TypedBar(TypedLine line)
             return;
         }
 
+        foreach (var glyph in _glyphs.Where(g => g.Mark > 0 && _struck < 1))
+            DrawMark(glyph, 26, Faded(palette.Accent, 0.32 * glyph.Mark * (1 - _struck)));
         foreach (var glyph in _glyphs)
         {
             var t = Math.Clamp((now - glyph.Born) / InMs, 0, 1);
-            DrawGlyph(glyph, 1 - _dim * 0.6, Ease.OutBack(t), (1 - t) * (1 - t) * 12, 0);
+            DrawGlyph(glyph, (1 - _dim * 0.6) * (1 - 0.5 * glyph.Mark * _struck), Ease.OutBack(t), (1 - t) * (1 - t) * 12, 0);
         }
+        foreach (var glyph in _glyphs.Where(g => g.Mark > 0 && _struck > 0))
+            DrawMark(glyph, 2, Faded(Strike, glyph.Mark * _struck));
         foreach (var glyph in _leaving)
         {
             var t = Math.Clamp((now - glyph.Gone) / OutMs, 0, 1);
@@ -150,12 +181,25 @@ internal sealed class TypedBar(TypedLine line)
         var caret = new Rect(middleX - 1.25, r.Center.Y - height / 2, 2.5, height);
         context.DrawRectangle(new ImmutableSolidColorBrush(Faded(palette.Accent, Blink(now) * (1 - _dim * 0.6))), null, caret, 1.25, 1.25);
 
+        // A little into the next, or there'd be seams.
+        void DrawMark(Glyph glyph, double tall, Color color)
+        {
+            if (middleX + glyph.At < r.Right && middleX + glyph.At + glyph.Width > r.X)
+                context.FillRectangle(new ImmutableSolidColorBrush(color), new Rect(Math.Round(middleX + glyph.At), Math.Round(r.Center.Y - tall / 2 + 1), Math.Round(middleX + glyph.At + glyph.Width) - Math.Round(middleX + glyph.At), tall));
+        }
+
         void DrawGlyph(Glyph glyph, double alpha, double scale, double drop, double turn)
         {
             var middle = glyph.At + glyph.Width / 2;
             alpha *= Math.Clamp((middle < 0 ? left + middle : right - middle) / EdgeFade, 0, 1);
             if (alpha <= 0.02 || scale <= 0.02 || glyph.Char == ' ')
                 return;
+            if (glyph.Char == Unknown)
+            {
+                var size = new Size((glyph.Width - 8) * Math.Min(1, scale), 11 * Math.Min(1.1, scale));
+                context.DrawRectangle(new ImmutableSolidColorBrush(Faded(palette.Muted, 0.6 * alpha)), null, new Rect(middleX + middle - size.Width / 2, r.Center.Y + drop - size.Height / 2, size.Width, size.Height), 4, 4);
+                return;
+            }
             var isMark = glyph.Char is TypedLine.Enter or TypedLine.Tab;
             var shape = Shape(glyph.Char, Faded(isMark ? palette.Accent : palette.Text, alpha));
             var center = new Point(middleX + middle, r.Center.Y + drop);

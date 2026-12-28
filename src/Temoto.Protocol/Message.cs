@@ -3,8 +3,8 @@ using System.Text;
 
 namespace Temoto.Protocol;
 
-/// <summary>How a PC can show its screen, by its version: not at all, the mouse's surroundings, or those and where on the screen they are.</summary>
-public enum Viewing : byte { None, Centered, Placed }
+/// <summary>How a PC can show its screen, by its version: not at all, the mouse's surroundings with its pointer, those and where on the screen they are, or that with the pointer apart.</summary>
+public enum Viewing : byte { None, Centered, Placed, Pointed }
 
 /// <summary>Everything that crosses the connection. On the wire: length (u16, of what follows), type (u8), payload; little-endian.</summary>
 public abstract record Message
@@ -30,8 +30,8 @@ public abstract record Message
     public sealed record Ping(long Stamp) : Message;
 
     /// <summary>Asks for pictures of this much of the screen around the mouse, in its pixels, until told otherwise; 0 by 0 ends them.</summary>
-    /// <param name="Placed">Each with where it is, which only <see cref="Viewing.Placed"/> knows.</param>
-    public sealed record Watch(ushort Width, ushort Height, bool Placed = false) : Message
+    /// <param name="How">No more than the PC said it can.</param>
+    public sealed record Watch(ushort Width, ushort Height, Viewing How = Viewing.Centered) : Message
     {
         public bool IsNothing => Width == 0 || Height == 0;
     }
@@ -51,6 +51,10 @@ public abstract record Message
         /// <summary>The PC's owner doesn't want it shown.</summary>
         public static readonly View TurnedOff = new(0, 0, []);
     }
+    /// <summary>Where the mouse is now: far more often than there are pictures, which <see cref="Viewing.Pointed"/> leaves it out of.</summary>
+    public sealed record Pointer(int X, int Y) : Message;
+    /// <summary>What the pointer looks like from now on, a PNG, and which of its pixels points; without an image it's hidden.</summary>
+    public sealed record PointerShape(short HotX, short HotY, byte[] Image) : Message;
 
     public byte[] Encode()
     {
@@ -66,7 +70,7 @@ public abstract record Message
             Key m => (8, [(byte)m.Which, Flag(m.Down)]),
             Text m => (9, Encoding.UTF8.GetBytes(m.Value)),
             Ping m => (10, BitConverter.GetBytes(m.Stamp)),
-            Watch m => (11, m.Placed ? [.. Pair((short)m.Width, (short)m.Height), 1] : Pair((short)m.Width, (short)m.Height)),
+            Watch m => (11, m.How > Viewing.Centered ? [.. Pair((short)m.Width, (short)m.Height), (byte)(m.How - Viewing.Centered)] : Pair((short)m.Width, (short)m.Height)),
             Seen => (12, []),
             Welcome m => (32, [Yes(m.Paired, m.Viewing), .. Named(m.Version, m.PcName)]),
             PairNonce m => (33, m.Nonce),
@@ -74,9 +78,11 @@ public abstract record Message
             Pong m => (35, BitConverter.GetBytes(m.Stamp)),
             View { Mouse: var (x, y) } m => (37, [.. Pair((short)m.Width, (short)m.Height), .. BitConverter.GetBytes(x), .. BitConverter.GetBytes(y), .. m.Image]),
             View m => (36, [.. Pair((short)m.Width, (short)m.Height), .. m.Image]),
+            Pointer m => (38, [.. BitConverter.GetBytes(m.X), .. BitConverter.GetBytes(m.Y)]),
+            PointerShape m => (39, [.. Pair(m.HotX, m.HotY), .. m.Image]),
             _ => throw new InvalidOperationException($"No encoding for {GetType().Name}."),
         };
-        if (payload.Length > (this is View ? MaxView : MaxPayload))
+        if (payload.Length > (this is View or PointerShape ? MaxView : MaxPayload))
             throw new InvalidDataException("The message is too long.");
         var frame = new byte[3 + payload.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(payload.Length + 1));
@@ -103,7 +109,7 @@ public abstract record Message
             8 when p.Length == 2 && Enum.IsDefined((PcKey)p[0]) => new Key((PcKey)p[0], p[1] != 0),
             9 => new Text(Encoding.UTF8.GetString(p)),
             10 when p.Length == 8 => new Ping(BinaryPrimitives.ReadInt64LittleEndian(p)),
-            11 when p.Length is 4 or 5 => new Watch((ushort)Short(p), (ushort)Short(p[2..]), p.Length == 5 && p[4] != 0),
+            11 when p.Length is 4 or 5 => new Watch((ushort)Short(p), (ushort)Short(p[2..]), p.Length == 4 || p[4] == 0 ? Viewing.Centered : p[4] == 1 ? Viewing.Placed : Viewing.Pointed),
             12 => new Seen(),
             32 when p.Length >= 2 => new Welcome(p[1], p[0] != 0, Name(p[2..]), ViewingIn(p[0])),
             33 when p.Length == PairingCode.NonceLength => new PairNonce(p.ToArray()),
@@ -112,6 +118,8 @@ public abstract record Message
             36 when p.Length >= 4 => new View((ushort)Short(p), (ushort)Short(p[2..]), p[4..].ToArray()),
             37 when p.Length >= 12 => new View((ushort)Short(p), (ushort)Short(p[2..]), p[12..].ToArray(),
                 (BinaryPrimitives.ReadInt32LittleEndian(p[4..]), BinaryPrimitives.ReadInt32LittleEndian(p[8..]))),
+            38 when p.Length == 8 => new Pointer(BinaryPrimitives.ReadInt32LittleEndian(p), BinaryPrimitives.ReadInt32LittleEndian(p[4..])),
+            39 when p.Length >= 4 => new PointerShape(Short(p), Short(p[2..]), p[4..].ToArray()),
             _ => throw new InvalidDataException($"Unknown or malformed message {body[0]}."),
         };
     }
@@ -132,8 +140,8 @@ public abstract record Message
     }
 
     // Earlier versions take anything but 0 for a yes.
-    private static byte Yes(bool value, Viewing viewing) => (byte)(!value ? 0 : viewing switch { Viewing.None => 1, Viewing.Centered => 3, _ => 7 });
-    private static Viewing ViewingIn(byte yes) => (yes & 4) != 0 ? Viewing.Placed : (yes & 2) != 0 ? Viewing.Centered : Viewing.None;
+    private static byte Yes(bool value, Viewing viewing) => (byte)(!value ? 0 : viewing switch { Viewing.None => 1, Viewing.Centered => 3, Viewing.Placed => 7, _ => 15 });
+    private static Viewing ViewingIn(byte yes) => (yes & 8) != 0 ? Viewing.Pointed : (yes & 4) != 0 ? Viewing.Placed : (yes & 2) != 0 ? Viewing.Centered : Viewing.None;
     private static byte Flag(bool value) => value ? (byte)1 : (byte)0;
     private static short Short(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadInt16LittleEndian(p);
 

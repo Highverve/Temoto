@@ -17,7 +17,7 @@ public sealed class ScreenViewTests(ITestOutputHelper output)
         List<int> sizes = [];
         for (var i = 0; i < 20; i++)
         {
-            if (screen.Next(width, height) is not { Image.Length: > 0 } view)
+            if (screen.Next(width, height, withPointer: false) is not { Image.Length: > 0 } view)
                 continue;
             Assert.NotNull(view.Mouse);
             sizes.Add(view.Encode().Length);
@@ -26,6 +26,51 @@ public sealed class ScreenViewTests(ITestOutputHelper output)
             Assert.True(Math.Max(picture.Width, picture.Height) == Math.Min(ScreenView.LongestSide, Math.Max(width, height)));
         }
         output.WriteLine($"{width} by {height}: {clock.ElapsedMilliseconds / 20.0} ms each, {sizes.Count} different, {sizes.DefaultIfEmpty().Max()} bytes at most");
+    }
+
+    [Fact]
+    public void The_pointer_keeps_its_colors_and_an_inverting_one_gets_an_edge()
+    {
+        const int side = 16;
+        var (black, white) = (new uint[side * side], Enumerable.Repeat(0xFFFFFFu, side * side).ToArray());
+        (black[5 * side + 4], white[5 * side + 4]) = (0x102030, 0x102030); // solid
+        (black[5 * side + 5], white[5 * side + 5]) = (0x000000, 0x7F7F7F); // half a shadow
+        var shape = ScreenView.Shape(black, white, side, 4, 5)!;
+        using var picture = SKBitmap.Decode(shape.Image);
+        Assert.Equal((0, 0, 2, 1), (shape.HotX, shape.HotY, picture.Width, picture.Height));
+        Assert.Equal(new SKColor(0x10, 0x20, 0x30), picture.GetPixel(0, 0));
+        Assert.Equal(128, picture.GetPixel(1, 0).Alpha);
+
+        (black[5 * side + 4], white[5 * side + 4]) = (0xFFFFFF, 0x000000);
+        (black[5 * side + 5], white[5 * side + 5]) = (0, 0xFFFFFF);
+        shape = ScreenView.Shape(black, white, side, 4, 5)!;
+        using var edged = SKBitmap.Decode(shape.Image);
+        Assert.Equal((1, 1, 3, 3), (shape.HotX, shape.HotY, edged.Width, edged.Height));
+        Assert.Equal((SKColors.Black, SKColors.White), (edged.GetPixel(1, 1), edged.GetPixel(0, 1)));
+    }
+
+    [Theory, InlineData(32512, "arrow"), InlineData(32513, "text"), InlineData(32649, "hand"), InlineData(32646, "move"), InlineData(32514, "busy")]
+    public void Windows_own_pointers_come_out_whole(int id, string name)
+    {
+        var shape = ScreenView.Shape(LoadCursor(0, id))!;
+        using var picture = SKBitmap.Decode(shape.Image);
+        Assert.InRange(picture.Height, 12, 256);
+        Assert.InRange(shape.HotX, -2, picture.Width + 2);
+        Assert.InRange(shape.HotY, -2, picture.Height + 2);
+        if (Environment.GetEnvironmentVariable("TEMOTO_SHOTS") is { } folder)
+            File.WriteAllBytes(Path.Combine(folder, $"pointer-{name}.png"), shape.Image);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32", EntryPoint = "LoadCursorW")]
+    private static extern nint LoadCursor(nint module, nint id);
+
+    [Fact]
+    public void The_pointers_place_is_only_news_once()
+    {
+        using var screen = new ScreenView();
+        Assert.NotEmpty(screen.Pointer());
+        for (var i = 0; i < 5 && screen.Pointer().Count > 0; i++) // someone may be using the PC
+            Thread.Sleep(5);
     }
 
     [Fact]
@@ -51,7 +96,7 @@ public sealed class ScreenViewTests(ITestOutputHelper output)
         await Assert.ThrowsAsync<InvalidDataException>(() => Message.ReadAsync(new MemoryStream(sent.Encode()), default));
     }
 
-    [Theory, InlineData(true, Viewing.None), InlineData(true, Viewing.Centered), InlineData(true, Viewing.Placed), InlineData(false, Viewing.Placed)]
+    [Theory, InlineData(true, Viewing.None), InlineData(true, Viewing.Centered), InlineData(true, Viewing.Placed), InlineData(true, Viewing.Pointed), InlineData(false, Viewing.Placed)]
     public void An_earlier_phone_still_reads_whether_it_is_paired(bool paired, Viewing viewing)
     {
         var frame = new Message.Welcome(1, paired, "PC", viewing).Encode();

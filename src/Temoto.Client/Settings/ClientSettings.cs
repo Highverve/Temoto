@@ -53,6 +53,8 @@ public sealed partial class ClientSettings : ObservableObject
     [ObservableProperty] public partial bool NumberRow { get; set; }
     [ObservableProperty] public partial bool KeyPreview { get; set; } = true;
     [ObservableProperty] public partial bool Haptics { get; set; } = true;
+    /// <summary>Holding Backspace opens a slider over words, instead of repeating it.</summary>
+    [ObservableProperty] public partial bool BackspaceSlider { get; set; } = true;
 
     [ObservableProperty] public partial double PointerSpeed { get; set; } = 1;
     [ObservableProperty] public partial double Acceleration { get; set; } = 0.5;

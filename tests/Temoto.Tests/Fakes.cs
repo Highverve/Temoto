@@ -22,7 +22,9 @@ internal sealed class FakeScreen : IScreenView
     public static int Open;
     private int _count;
     public FakeScreen() => Interlocked.Increment(ref Open);
-    public Message.View Next(int width, int height) => new((ushort)width, (ushort)height, [(byte)++_count], (-5, 7));
+    public Message.View Next(int width, int height, bool withPointer) => new((ushort)width, (ushort)height, [(byte)++_count], (-5, 7));
+    private int _moved;
+    public IReadOnlyList<Message> Pointer() => _moved++ == 0 ? [new Message.PointerShape(1, 2, [3]), new Message.Pointer(0, 0)] : [new Message.Pointer(_moved, 0)];
     public void Dispose() => Interlocked.Decrement(ref Open);
 }
 

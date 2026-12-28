@@ -56,6 +56,8 @@ public sealed partial class DeckControl : Control
         public long PoppedAt = began;
         public bool IsSwiping;
         public long? RepeatAt;
+        /// <summary>A Backspace not sent yet, as holding it opens the slider.</summary>
+        public bool IsWaiting;
         /// <summary>As it was pressed: the element under the finger may become another layer's key.</summary>
         public KeyDef? Key = on.Place.Key;
     }
@@ -70,7 +72,8 @@ public sealed partial class DeckControl : Control
     }
 
     private readonly ClientSettings _settings;
-    private readonly Action<Message> _send;
+    /// <summary>To the PC; the second without the typed text taking notice.</summary>
+    private readonly Action<Message> _send, _sendUnseen;
     private readonly IPlatform _platform;
     private readonly ModifierKeys _modifiers;
     private readonly Trackpad _trackpad;
@@ -97,6 +100,7 @@ public sealed partial class DeckControl : Control
     public DeckControl(ClientSettings settings, IPlatform platform, Action<Message> send, Palette palette)
     {
         (_settings, _platform) = (settings, platform);
+        _sendUnseen = send;
         _send = send = Observed(send);
         _typedBar = new TypedBar(_typed);
         _palette = _paletteFrom = _paletteTo = palette;
@@ -158,6 +162,8 @@ public sealed partial class DeckControl : Control
     {
         foreach (var touch in _touches.Values.Where(t => !t.IsDone))
             LetGo(touch);
+        EndSlide(isMeant: false, Now);
+        CloseActions();
         _touches.Clear();
         _trackpad.Cancel();
         _bar.LetGo();
@@ -281,7 +287,7 @@ public sealed partial class DeckControl : Control
         var now = Now;
         var passed = Math.Clamp(now - _tickedAt, 0, 33);
         _tickedAt = now;
-        var isMoving = Move(now) | Press(now, passed) | MoveView(now, passed) | MoveSight(passed);
+        var isMoving = Move(now) | Press(now, passed) | MoveView(now, passed) | MoveSight(passed) | MoveSlide(now, passed);
         var wasScrolling = _bar.IsActive;
         _bar.Tick(now);
         _trackpad.Tick(now);
@@ -352,7 +358,7 @@ public sealed partial class DeckControl : Control
         var isMoving = false;
         foreach (var e in _elements)
         {
-            var isPressed = e.IsRising || _touches.Values.Any(t => !t.IsDone && t.On.Id == e.Id);
+            var isPressed = e.IsRising || _touches.Values.Any(t => !t.IsDone && t.On.Id == e.Id && t != _slide?.Touch); // the slider covers its key
             var heat = isPressed ? 1 : Lit(e);
             var growth = isPressed ? 1 : 0;
             if (e.Heat == heat && e.Growth == growth && e.GrowthSpeed == 0)
@@ -411,11 +417,33 @@ public sealed partial class DeckControl : Control
     {
         base.OnPointerPressed(e);
         var at = ToCanvas(e);
-        if (_touches.ContainsKey(e.Pointer.Id) || At(at) is not { } element)
+        if (_touches.ContainsKey(e.Pointer.Id))
+            return;
+        if (IsSliding)
+        {
+            e.Handled = true; // one thing at a time: a click or a letter now would put the selection somewhere else
+            return;
+        }
+        var now = Now;
+        if (_actionsAt is not null && ActionBar.Contains(at))
+        {
+            e.Pointer.Capture(this);
+            e.Handled = true;
+            var cells = ActionCells();
+            _action = (e.Pointer.Id, Enumerable.Range(0, cells.Length).MinBy(i => Distance(cells[i], at)));
+            if (_settings.Haptics)
+                _platform.Haptic();
+            InvalidateVisual();
+            return;
+        }
+        if (At(at) is not { } element)
             return;
         e.Pointer.Capture(this);
         e.Handled = true;
-        var now = Now;
+        foreach (var earlier in _touches.Values.Where(t => t.IsWaiting))
+            SendWaiting(earlier);
+        if (element.Place.Part == Part.Key)
+            CloseActions();
         if (element.Place.Part == Part.Key)
         {
             // Fast typing: the next finger lands before the last one lifts, and the order pressed is the order typed.
@@ -480,6 +508,13 @@ public sealed partial class DeckControl : Control
             case Part.Key when touch.IsChoosing:
                 Choose(touch);
                 break;
+            case Part.Key when touch.IsWaiting && touch.Start.X - at.X > SpaceSlop:
+                OpenSlide(touch, now); // sliding off at once is meant as well
+                break;
+            case Part.Key when _slide?.Touch == touch:
+                Wake();
+                InvalidateVisual();
+                break;
             case Part.Typed:
             case Part.Key when touch.Key!.Kind == KeyKind.Space:
                 SlideCaret(touch);
@@ -497,6 +532,16 @@ public sealed partial class DeckControl : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (_action is { } action && action.Finger == e.Pointer.Id)
+        {
+            e.Handled = true;
+            _action = null;
+            if (Distance(ActionCells()[action.Action], ToCanvas(e)) <= NearEnough)
+                Do(action.Action);
+            InvalidateVisual();
+            Wake();
+            return;
+        }
         if (!_touches.Remove(e.Pointer.Id, out var touch))
             return;
         e.Handled = true;
@@ -508,6 +553,13 @@ public sealed partial class DeckControl : Control
         var isOver = Distance(touch.On.Place.Bounds, ToCanvas(e)) <= NearEnough;
         switch (touch.On.Place.Part)
         {
+            case Part.Key when touch.IsWaiting:
+                SendWaiting(touch);
+                break;
+            case Part.Key when _slide?.Touch == touch:
+                touch.Last = ToCanvas(e);
+                EndSlide(isMeant: true, now);
+                break;
             case Part.Key when touch.Key!.Kind is KeyKind.Character or KeyKind.Space && !touch.IsSwiping:
                 Commit(touch);
                 break;
@@ -558,6 +610,11 @@ public sealed partial class DeckControl : Control
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        if (_action?.Finger == e.Pointer.Id)
+        {
+            _action = null;
+            InvalidateVisual();
+        }
         // Also comes after an ordinary release, which has removed it by then. Otherwise Android took the touch.
         if (!_touches.Remove(e.Pointer.Id, out var touch) || touch.IsDone)
             return;
@@ -585,6 +642,12 @@ public sealed partial class DeckControl : Control
             case Part.LeftButton or Part.MiddleButton or Part.RightButton:
                 _send(new Message.Button(ButtonOf(touch.On), false));
                 _modifiers.End();
+                break;
+            case Part.Key when touch.IsWaiting:
+                touch.IsWaiting = false;
+                break;
+            case Part.Key when _slide?.Touch == touch:
+                EndSlide(isMeant: false, Now);
                 break;
             case Part.Key when touch.Key!.Kind == KeyKind.Pc:
                 _send(new Message.Key(touch.Key.Pc, false));
@@ -614,6 +677,9 @@ public sealed partial class DeckControl : Control
         var key = touch.Key!;
         switch (key.Kind)
         {
+            case KeyKind.Pc when OpensSlide(key):
+                touch.IsWaiting = true;
+                break;
             case KeyKind.Pc:
                 _modifiers.Begin();
                 _send(new Message.Key(key.Pc, true));
@@ -635,7 +701,12 @@ public sealed partial class DeckControl : Control
     {
         if (touch.IsDone || touch.Key is not { } key)
             return;
-        if (touch.RepeatAt <= now)
+        if (touch.IsWaiting)
+        {
+            if (now - touch.Began >= HoldMs)
+                OpenSlide(touch, now);
+        }
+        else if (touch.RepeatAt <= now)
         {
             _send(new Message.Key(key.Pc, true));
             touch.RepeatAt = now + RepeatEveryMs;
@@ -684,6 +755,13 @@ public sealed partial class DeckControl : Control
         }
     }
 
+    /// <summary>It was only a tap of Backspace.</summary>
+    private void SendWaiting(Touch touch)
+    {
+        (touch.IsWaiting, touch.IsDone) = (false, true);
+        _modifiers.Tap(PcKey.Backspace);
+    }
+
     private void Commit(Touch touch)
     {
         touch.IsDone = true;
@@ -715,7 +793,9 @@ public sealed partial class DeckControl : Control
     /// <summary>Moves the PC's caret, by arrow keys, to where the typed text was tapped.</summary>
     private void MoveCaret(double fromCaret)
     {
-        var steps = _status.IsConnected ? _typed.StepsTo(_typedBar.CaretAt(fromCaret)) : 0;
+        var place = _typedBar.CaretAt(fromCaret) - _typed.Beyond;
+        WordSelection.LetGo(_sendUnseen, _typed); // back to one caret
+        var steps = _status.IsConnected ? _typed.StepsTo(place) : 0;
         if (steps == 0)
             return;
         if (_settings.Haptics)
@@ -791,9 +871,9 @@ public sealed partial class DeckControl : Control
         // Not while disconnected: it would show typing that went nowhere.
         if (!_status.IsConnected || !_typed.Observe(message))
             return;
-        _typedBar.Sync(Now);
-        InvalidateVisual();
-        Wake();
+        SyncTyped(Now);
+        if (_actionsAt is not null && !_typed.HasSelection && !_hasCopied)
+            CloseActions(); // clicked away
     };
 
     private static MouseButton ButtonOf(Element element) => element.Place.Part switch
@@ -833,6 +913,8 @@ public sealed partial class DeckControl : Control
                 else if (_settings.KeyPreview)
                     DrawPreview(context, touch);
             }
+            DrawActions(context);
+            DrawSlide(context);
         }
     }
 

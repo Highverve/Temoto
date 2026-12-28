@@ -48,6 +48,9 @@ public sealed class MainView : UserControl
     /// <summary>A picture of the PC's screen, from any thread.</summary>
     public void ShowView(Message.View view) => _deck.ShowView(view);
 
+    /// <summary>News of the PC's pointer, from any thread.</summary>
+    public void ShowPointer(Message news) => _deck.ShowPointer(news);
+
     /// <summary>The app left the screen, or came back.</summary>
     public void SetAway(bool isAway)
     {

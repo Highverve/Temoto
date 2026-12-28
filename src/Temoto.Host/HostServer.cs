@@ -139,7 +139,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await Message.ReadAsync(tls, handshake.Token) is not Message.Hello hello)
                 return;
             var paired = settings.IsPaired(phone);
-            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, Viewing.Placed), handshake.Token);
+            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, Viewing.Pointed), handshake.Token);
             if (hello.Version != Discovery.ProtocolVersion)
                 return;
             if (paired || await PairAsync(tls, phone, hello.DeviceName))
@@ -190,7 +190,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await confirm is not Message.PairConfirm)
                 return false;
             settings.Add(new PairedPhone(phone, name, DateTimeOffset.Now));
-            await SendAsync(tls, new Message.PairResult(true, Viewing.Placed), cancel.Token);
+            await SendAsync(tls, new Message.PairResult(true, Viewing.Pointed), cancel.Token);
             return true;
         }
         finally

@@ -234,6 +234,11 @@
               <TextBlock Text="Vibrate on press" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.Haptics}" />
             </Grid>
+            <Grid Classes="row" ColumnDefinitions="*,Auto">
+              <TextBlock Text="Hold Backspace to slide over words" />
+              <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.BackspaceSlider}" />
+            </Grid>
+            <TextBlock Classes="note" Text="Slide left to strike out words, then let go to delete them. Slide up first to highlight them instead, for Copy, Cut or Paste. When this is off, holding Backspace repeats it." />
           </StackPanel>
 
           <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Mouse}}">
@@ -260,7 +265,7 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.SmoothView}" />
             </Grid>
             <StackPanel Spacing="8" IsVisible="{Binding Settings.SmoothView}">
-              <TextBlock Classes="note" Text="This needs a newer Temoto on the PC. Update it there, then start it again." IsVisible="{Binding IsPcTooOldToFollow}" />
+              <TextBlock Classes="note" Text="This works best with a newer Temoto on the PC. Update it there, then start it again." IsVisible="{Binding IsPcTooOldToFollow}" />
               <TextBlock Text="{Binding Settings.ViewSmoothness, StringFormat='Smoothness: {0:P0}'}" />
               <Slider Minimum="0" Maximum="1" Value="{Binding Settings.ViewSmoothness}" />
             </StackPanel>

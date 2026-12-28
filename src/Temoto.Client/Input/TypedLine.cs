@@ -14,12 +14,19 @@ public sealed class TypedLine
 
     private readonly HashSet<PcKey> _held = [];
     private bool _isStale;
+    /// <summary>What was last cut or copied, if that was all from here and nothing since can have put something else on the PC's clipboard.</summary>
+    private string? _clip;
 
     /// <summary>The caret on the PC may be anywhere: this is only what was typed before that.</summary>
     public bool IsStale => _isStale && Text.Length > 0;
 
     public string Text { get; private set; } = "";
+    /// <summary>The PC's caret; with a selection, its end, which starts <see cref="Selected"/> characters before it.</summary>
     public int Caret { get; private set; }
+    public int Selected { get; private set; }
+    /// <summary>How many words are selected besides, before everything here.</summary>
+    public int Beyond { get; private set; }
+    public bool HasSelection => Selected > 0 || Beyond > 0;
     /// <summary>How many characters have fallen off the front in all, the line being too long.</summary>
     public int Dropped { get; private set; }
     /// <summary>The last key or shortcut that typed nothing, such as "Ctrl+C".</summary>
@@ -34,16 +41,36 @@ public sealed class TypedLine
         switch (message)
         {
             case Message.Text t when HasShortcut:
+                if (_held.Contains(PcKey.Win))
+                    _clip = null; // Win+V or Win+Shift+S, say
+                if (Ctrl && t.Value is "c" or "C" or "x" or "X")
+                    _clip = Selected > 0 && Beyond == 0 ? Text.Substring(Caret - Selected, Selected) : null;
+                if (_clip is not null && _held.Count == 1 && Ctrl && t.Value is "v" or "V")
+                {
+                    Insert(_clip!);
+                    return true;
+                }
+                if (HasSelection && Ctrl && t.Value is "x" or "X")
+                {
+                    RemoveSelected();
+                    Name("X");
+                    return true;
+                }
+                if (!(Ctrl && t.Value is "c" or "C"))
+                    Select(0, 0);
                 Name(t.Value == " " ? "Space" : t.Value.ToUpperInvariant());
                 _isStale |= !(Ctrl && t.Value is "c" or "C"); // copying leaves the caret be
                 return true;
             case Message.Text t:
                 Insert(t.Value);
                 return true;
-            case Message.Button { Down: true }:
-                var wasStale = IsStale;
+            case Message.Button { Down: true } b:
+                if (b.Which == MouseButton.Right)
+                    _clip = null; // its menu has Copy
+                var (wasStale, hadSelection) = (IsStale, HasSelection);
+                Select(0, 0);
                 _isStale = true;
-                return IsStale != wasStale;
+                return IsStale != wasStale || hadSelection;
             case Message.Key { Which: PcKey.Shift or PcKey.Ctrl or PcKey.Alt or PcKey.Win } k:
                 if (k.Down)
                     _held.Add(k.Which);
@@ -71,11 +98,44 @@ public sealed class TypedLine
         return Math.Clamp(place, first, last < 0 ? Text.Length : last) - Caret;
     }
 
-    public void Clear() => (Text, Caret, LastKey, _isStale) = ("", 0, null, false);
+    public void Clear() => (Text, Caret, LastKey, _isStale, Selected, Beyond) = ("", 0, null, false, 0, 0);
+
+    /// <summary>What's now selected on the PC, back from the caret: characters here, and words before all of them.</summary>
+    public void Select(int characters, int beyond) => (Selected, Beyond) = (characters, beyond);
+
+    /// <summary>
+    /// How far before the caret each word starts, the nearest first, and whether they're all there can be: not past a
+    /// Tab, as that usually went on to another box. An Enter counts as a word.
+    /// </summary>
+    public (IReadOnlyList<int> Lengths, bool HasEnd) WordsBefore()
+    {
+        if (_isStale)
+            return ([], false);
+        List<int> lengths = [];
+        var at = Caret;
+        while (at > 0 && Text[at - 1] != Tab)
+        {
+            if (Text[at - 1] == Enter)
+            {
+                at--;
+            }
+            else
+            {
+                while (at > 0 && !char.IsLetterOrDigit(Text[at - 1]) && Text[at - 1] is not (Enter or Tab))
+                    at--;
+                while (at > 0 && char.IsLetterOrDigit(Text[at - 1]))
+                    at--;
+            }
+            lengths.Add(Caret - at);
+        }
+        return (lengths, at > 0);
+    }
 
     private void Press(PcKey key)
     {
         var isPlain = !_held.Contains(PcKey.Shift) && !_held.Contains(PcKey.Alt) && !_held.Contains(PcKey.Win);
+        if (HasSelection && PressOnSelection(key, isPlain && !Ctrl))
+            return;
         switch (key)
         {
             case PcKey.Enter when !HasShortcut:
@@ -117,10 +177,49 @@ public sealed class TypedLine
         _isStale |= key is not (PcKey.VolumeUp or PcKey.VolumeDown or PcKey.Mute or PcKey.PlayPause or PcKey.PrintScreen);
     }
 
+    /// <summary>What a key does to a selection; true if that's all it does.</summary>
+    private bool PressOnSelection(PcKey key, bool isPlain)
+    {
+        switch (key)
+        {
+            case PcKey.Backspace or PcKey.Delete:
+                RemoveSelected();
+                return true;
+            case PcKey.Enter:
+                RemoveSelected();
+                return false;
+            case PcKey.Left when isPlain:
+                if (Beyond > 0)
+                    Clear(); // before all that's known, which is as good as nothing
+                else
+                    (Caret, LastKey) = (Caret - Selected, null);
+                Select(0, 0);
+                return true;
+            case PcKey.Right when isPlain:
+                Select(0, 0);
+                LastKey = null;
+                return true;
+            case PcKey.VolumeUp or PcKey.VolumeDown or PcKey.Mute or PcKey.PlayPause or PcKey.PrintScreen:
+                return false;
+            default:
+                Select(0, 0);
+                return false;
+        }
+    }
+
+    private void RemoveSelected()
+    {
+        var from = Beyond > 0 ? 0 : Caret - Selected;
+        Select(0, 0);
+        Remove(from, Caret);
+    }
+
     private void Insert(string text)
     {
         if (_isStale)
             Clear();
+        if (HasSelection)
+            RemoveSelected();
         LastKey = null;
         Text = Text.Insert(Caret, text);
         Caret += text.Length;

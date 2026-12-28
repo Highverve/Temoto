@@ -167,7 +167,7 @@ public sealed partial class MainViewModel : ObservableObject
     public Viewing Viewing => Status.Viewing;
 
     /// <summary>The connected PC's version doesn't say where its mouse is, so the view can't follow it.</summary>
-    public bool IsPcTooOldToFollow => IsConnected && Viewing != Viewing.Placed;
+    public bool IsPcTooOldToFollow => IsConnected && Viewing < Viewing.Pointed;
 
     public string StatusText => Status.State switch
     {

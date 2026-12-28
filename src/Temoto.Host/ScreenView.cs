@@ -4,11 +4,15 @@ using Temoto.Protocol;
 
 namespace Temoto.Host;
 
-/// <summary>Pictures of the PC's screen around the mouse, for one phone. Not safe to use from two threads at once.</summary>
+/// <summary>Pictures of the PC's screen around the mouse, for one phone. Each method is for one thread at a time, but <see cref="Pointer"/> may run beside the others.</summary>
 public interface IScreenView : IDisposable
 {
     /// <summary>What's there now; null if it's the same as last time and in the same place, and without an image if Windows won't show it.</summary>
-    Message.View? Next(int width, int height);
+    /// <param name="withPointer">Draws the mouse's pointer in it.</param>
+    Message.View? Next(int width, int height, bool withPointer);
+
+    /// <summary>What's new about the pointer since last time: its shape, its place, both or nothing.</summary>
+    IReadOnlyList<Message> Pointer();
 }
 
 /// <summary>
@@ -29,13 +33,13 @@ public sealed partial class ScreenView : IScreenView
     private byte[] _last = [];
     private (int, int) _lastMouse;
 
-    public unsafe Message.View? Next(int width, int height)
+    public unsafe Message.View? Next(int width, int height, bool withPointer)
     {
         if (_size != (width, height) && !Resize(width, height))
             return new Message.View((ushort)width, (ushort)height, []);
         var pixels = new Span<byte>(_pixels, width * height * 4);
         var cursor = new CursorInfo { Size = sizeof(CursorInfo) };
-        if (!GetCursorInfo(ref cursor) || !Copy(cursor, pixels))
+        if (!GetCursorInfo(ref cursor) || !Copy(cursor, pixels, withPointer))
         {
             _last = [];
             return new Message.View((ushort)width, (ushort)height, []);
@@ -51,7 +55,7 @@ public sealed partial class ScreenView : IScreenView
     }
 
     /// <summary>The mouse is always in the middle; past the screen's edge it's black.</summary>
-    private bool Copy(CursorInfo cursor, Span<byte> pixels)
+    private bool Copy(CursorInfo cursor, Span<byte> pixels, bool withPointer)
     {
         pixels.Clear();
         var (width, height) = _size;
@@ -68,7 +72,7 @@ public sealed partial class ScreenView : IScreenView
             ReleaseDC(0, screen);
         }
         // Windows leaves the pointer out of the copy.
-        if ((cursor.Flags & CursorShowing) != 0 && GetIconInfo(cursor.Cursor, out var icon))
+        if (withPointer && (cursor.Flags & CursorShowing) != 0 && GetIconInfo(cursor.Cursor, out var icon))
         {
             DrawIconEx(_context, width / 2 - icon.HotspotX, height / 2 - icon.HotspotY, cursor.Cursor, 0, 0, 0, 0, DrawNormal);
             DeleteObject(icon.Mask);
@@ -76,6 +80,103 @@ public sealed partial class ScreenView : IScreenView
         }
         GdiFlush();
         return true;
+    }
+
+    private const int LargestPointer = 256;
+    private nint? _shape;
+    private (int, int)? _pointer;
+
+    public IReadOnlyList<Message> Pointer()
+    {
+        var cursor = new CursorInfo { Size = Marshal.SizeOf<CursorInfo>() };
+        if (!GetCursorInfo(ref cursor))
+            return [];
+        List<Message> news = [];
+        var shape = (cursor.Flags & CursorShowing) != 0 ? cursor.Cursor : 0;
+        if (shape != _shape)
+        {
+            _shape = shape;
+            news.Add((shape == 0 ? null : Shape(shape)) ?? new Message.PointerShape(0, 0, []));
+        }
+        if ((cursor.X, cursor.Y) != _pointer)
+        {
+            _pointer = (cursor.X, cursor.Y);
+            news.Add(new Message.Pointer(cursor.X, cursor.Y));
+        }
+        return news;
+    }
+
+    /// <summary>Drawn on black and on white: how much the two differ is how much shows through.</summary>
+    internal static unsafe Message.PointerShape? Shape(nint cursor)
+    {
+        const int side = LargestPointer;
+        if (!GetIconInfo(cursor, out var icon))
+            return null;
+        DeleteObject(icon.Mask);
+        DeleteObject(icon.Color);
+        var context = CreateCompatibleDC(0);
+        var header = new BitmapHeader { Size = sizeof(BitmapHeader), Width = side, Height = -side, Planes = 1, BitCount = 32 };
+        void* bits;
+        var bitmap = CreateDIBSection(0, header, 0, &bits, 0, 0);
+        if (bitmap == 0)
+        {
+            DeleteDC(context);
+            return null;
+        }
+        var before = SelectObject(context, bitmap);
+        var drawn = (nint)bits;
+        uint[] On(uint back)
+        {
+            var all = new Span<uint>((void*)drawn, side * side);
+            all.Fill(back);
+            DrawIconEx(context, 0, 0, cursor, 0, 0, 0, 0, DrawNormal);
+            GdiFlush();
+            return all.ToArray();
+        }
+        var (black, white) = (On(0), On(0xFFFFFF));
+        SelectObject(context, before);
+        DeleteObject(bitmap);
+        DeleteDC(context);
+        return Shape(black, white, side, icon.HotspotX, icon.HotspotY);
+    }
+
+    internal static Message.PointerShape? Shape(uint[] black, uint[] white, int side, int hotX, int hotY)
+    {
+        using var whole = new SKBitmap(new SKImageInfo(side, side, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        whole.Erase(SKColors.Transparent);
+        var (left, top, right, bottom) = (side, side, 0, 0);
+        void Put(int x, int y, SKColor color)
+        {
+            whole.SetPixel(x, y, color);
+            (left, top, right, bottom) = (Math.Min(left, x), Math.Min(top, y), Math.Max(right, x + 1), Math.Max(bottom, y + 1));
+        }
+        for (var i = 0; i < black.Length; i++)
+        {
+            var (b, w) = (new SKColor(black[i] | 0xFF000000), new SKColor(white[i] | 0xFF000000));
+            var (x, y) = (i % side, i / side);
+            if (b.Green > w.Green + 8)
+            {
+                // It inverts what's under it, as the text cursor does; the phone can't, so black with a white edge.
+                Put(x, y, SKColors.Black);
+                foreach (var (nx, ny) in new[] { (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1) })
+                {
+                    if (nx >= 0 && ny >= 0 && nx < side && ny < side && black[ny * side + nx] << 8 == 0 && (white[ny * side + nx] & 0xFFFFFF) == 0xFFFFFF)
+                        Put(nx, ny, SKColors.White);
+                }
+                continue;
+            }
+            var alpha = 255 - Math.Max(0, w.Green - b.Green);
+            if (alpha == 0)
+                continue;
+            byte Whole(byte part) => (byte)Math.Min(255, part * 255 / alpha);
+            Put(x, y, new SKColor(Whole(b.Red), Whole(b.Green), Whole(b.Blue), (byte)alpha));
+        }
+        if (right == 0)
+            return null;
+        using var part = new SKBitmap();
+        whole.ExtractSubset(part, new SKRectI(left, top, right, bottom));
+        using var data = part.Encode(SKEncodedImageFormat.Png, 100);
+        return data.Size > Message.MaxImage ? null : new((short)(hotX - left), (short)(hotY - top), data.ToArray());
     }
 
     private unsafe byte[] Encode(int width, int height)

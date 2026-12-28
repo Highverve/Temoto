@@ -15,6 +15,8 @@ public sealed partial class DeckControl
     private const double ZoomStep = 0.125;
     private const int LargestView = 4096;
     private const double ThumbMs = 45, ShownZoomMs = 70, AppearMs = 180;
+    /// <summary>Just enough to even out how irregularly the network brings its places.</summary>
+    private const double PointerMs = 16, TrailMs = 250;
     /// <summary>How much more than fits is asked for, on each side as a share of the pad: to zoom out into, and for the view to lag in.</summary>
     private const double Spare = 0.06, SpareAtLeastSmooth = 0.1, SpareAtMostSmooth = 0.24;
 
@@ -28,6 +30,14 @@ public sealed partial class DeckControl
     private double _thumbAt, _shownAt;
     /// <summary>What's in the middle of the pad, in the PC's pixels, on its way to the mouse.</summary>
     private Vector? _camera;
+    /// <summary>Where the pointer is on the PC and, on its way there, where it's shown; null while the PC draws it into the pictures.</summary>
+    private Vector? _pointerGoal, _pointerHalfway, _pointer;
+    /// <summary>How far the pictures trail the pointer, evened out, and how much that varies from one to the next.</summary>
+    private Vector _trail, _trailSpread;
+    /// <summary>Where the view would be if there were picture without end.</summary>
+    private Vector? _glide;
+    private Bitmap? _pointerShape;
+    private Vector _hot;
     private long _appearedAt;
     /// <summary>Which end of the bar was tapped last.</summary>
     private int _zoomEnd;
@@ -69,6 +79,35 @@ public sealed partial class DeckControl
         Dispatcher.UIThread.Post(TakeView);
     }
 
+    /// <summary>Where the PC's pointer is, or its shape, from any thread.</summary>
+    public void ShowPointer(Message news)
+    {
+        Bitmap? shape = null;
+        try
+        {
+            if (news is Message.PointerShape { Image.Length: > 0 } drawn)
+                shape = new Bitmap(new MemoryStream(drawn.Image));
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException)
+        {
+            return;
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (news is Message.PointerShape { HotX: var x, HotY: var y })
+            {
+                _pointerShape?.Dispose();
+                (_pointerShape, _hot) = (shape, new Vector(x, y));
+                InvalidateVisual();
+            }
+            else if (news is Message.Pointer at)
+            {
+                _pointerGoal = new Vector(at.X, at.Y);
+            }
+            Wake();
+        });
+    }
+
     private void TakeView()
     {
         lock (_arriving)
@@ -96,7 +135,8 @@ public sealed partial class DeckControl
     private void ForgetView()
     {
         _picture?.Dispose();
-        (_picture, _view, _camera) = (null, null, null);
+        (_picture, _view, _camera, _glide, _pointer, _pointerHalfway, _pointerGoal) = (null, null, null, null, null, null, null);
+        _trail = _trailSpread = default;
     }
 
     private Size PadSize => _elements.Find(e => e.Place.Part == Part.Pad)?.Now.Size ?? default;
@@ -104,7 +144,7 @@ public sealed partial class DeckControl
     /// <summary>The least zoom at which a picture still covers the pad.</summary>
     private static double LeastFor(Message.View view, Size pad) => Math.Max(pad.Width / Math.Max(1, (int)view.Width), pad.Height / Math.Max(1, (int)view.Height));
 
-    private bool IsFollowing => _settings.SmoothView && _status.Viewing == Viewing.Placed;
+    private bool IsFollowing => _settings.SmoothView && _status.Viewing >= Viewing.Placed;
 
     /// <summary>Tells the PC what to show, if that changed.</summary>
     private void Watch()
@@ -115,11 +155,11 @@ public sealed partial class DeckControl
         var zoom = Math.Min(Zoom, ZoomOf(_shownAt));
         var spare = 1 + 2 * (IsFollowing ? SpareAtLeastSmooth + (SpareAtMostSmooth - SpareAtLeastSmooth) * Smoothness : Spare);
         ushort Pixels(double dip) => (ushort)Math.Clamp(Math.Round(dip / zoom * spare), 16, LargestView);
-        var want = isOn ? new Message.Watch(Pixels(pad.Width), Pixels(pad.Height), _status.Viewing == Viewing.Placed) : new(0, 0);
+        var want = isOn ? new Message.Watch(Pixels(pad.Width), Pixels(pad.Height), _status.Viewing) : new(0, 0);
         if (want == _watched)
             return;
         // Less is only sharper, so that can wait for the zoom to settle; too much for too long would be a blur.
-        var isLess = isOn && !_watched.IsNothing && want.Placed == _watched.Placed && want.Width <= _watched.Width && want.Height <= _watched.Height;
+        var isLess = isOn && !_watched.IsNothing && want.How == _watched.How && want.Width <= _watched.Width && want.Height <= _watched.Height;
         if (isLess && _shownAt != ZoomAt && want.Width * 1.6 > _watched.Width)
             return;
         _watched = want;
@@ -133,7 +173,7 @@ public sealed partial class DeckControl
     /// <summary>Brings the zoom to where it was set, and the view to the mouse.</summary>
     private bool MoveView(long now, double passed)
     {
-        var (thumb, shown, camera) = (_thumbAt, _shownAt, _camera);
+        var (thumb, shown, camera, pointer) = (_thumbAt, _shownAt, _camera, _pointer);
         _thumbAt = Near(_thumbAt, ZoomAt, ThumbMs);
         _shownAt = Near(_shownAt, ZoomAt, ShownZoomMs);
         if (_picture is null || _view is null)
@@ -143,35 +183,58 @@ public sealed partial class DeckControl
         }
         // No farther out than there's picture for; the PC has been asked for more.
         _shownAt = Math.Max(_shownAt, Math.Min(1, PlaceOf(LeastFor(_view, PadSize))));
+        var isSettling = false;
         if (_view.Mouse is { } at)
         {
             var mouse = new Vector(at.X, at.Y);
             var zoom = ZoomOf(_shownAt);
-            var behind = mouse - (_camera ?? mouse);
-            if (!IsFollowing || behind.Length * zoom < 0.3)
+            var goal = _pointerGoal ?? mouse;
+            _pointerHalfway = Approach(_pointerHalfway ?? goal, goal);
+            _pointer = Approach(_pointer ?? goal, _pointerHalfway.Value); // twice, or each piece of news would be a jolt
+            Vector Approach(Vector from, Vector to) => (to - from).Length * zoom < 0.05 ? to : to - (to - from) * (1 - Ease.Toward(passed, PointerMs));
+            var behind = _pointer.Value - (_glide ?? _pointer.Value);
+            var trail = _pointer.Value - mouse;
+            isSettling = (trail - _trail).Length * zoom > 0.3;
+            _trail += (trail - _trail) * Ease.Toward(passed, TrailMs);
+            var spread = new Vector(Math.Abs(trail.X - _trail.X), Math.Abs(trail.Y - _trail.Y));
+            _trailSpread += (spread - _trailSpread) * Ease.Toward(passed, TrailMs);
+            if (!IsFollowing || behind.Length * zoom < 0.3 && !isSettling)
             {
-                _camera = mouse;
+                _camera = _glide = IsFollowing ? _pointer : mouse;
             }
             else
             {
                 // Closer in, the same way on the PC is a longer one on the pad, so it's covered sooner.
                 var tau = (30 + 300 * Smoothness) / Math.Sqrt(zoom);
                 var slack = Slack(_view, PadSize, zoom);
-                _camera = mouse - new Vector(CatchUp(behind.X, slack.X, tau), CatchUp(behind.Y, slack.Y, tau));
+                behind *= 1 - Ease.Toward(passed, tau);
+                _glide = _pointer.Value - behind;
+                var next = _pointer.Value - new Vector(Within(behind.X, _trail.X, _trailSpread.X, slack.X), Within(behind.Y, _trail.Y, _trailSpread.Y, slack.Y));
+                _camera = new Vector(Math.Clamp(next.X, mouse.X - slack.X, mouse.X + slack.X), Math.Clamp(next.Y, mouse.Y - slack.Y, mouse.Y + slack.Y));
             }
         }
         Watch();
-        return thumb != _thumbAt || shown != _shownAt || camera != _camera || now - _appearedAt < AppearMs + 40;
+        return isSettling || thumb != _thumbAt || shown != _shownAt || camera != _camera || _pointer != pointer || now - _appearedAt < AppearMs + 40;
 
         double Near(double value, double goal, double tau) => Math.Abs(goal - value) < 0.001 ? goal : value + (goal - value) * Ease.Toward(passed, tau);
 
-        // The nearer the picture's edge, the faster, so it never quite gets there.
-        double CatchUp(double behind, double slack, double tau)
+        // How far behind the pointer to show: as far as it trails, up to what there's picture for. That's by where the
+        // pictures are on the whole: going by each one's own edge, the view would jump along with them.
+        static double Within(double behind, double trail, double spread, double slack)
         {
-            var share = slack <= 0 ? 1 : Math.Min(0.97, Math.Abs(behind) / slack);
-            return Math.Clamp(behind * (1 - Ease.Toward(passed, tau * (1 - share * share))), -slack, slack);
+            var reach = Math.Max(0.15 * slack, slack - 2.4 * spread);
+            if (reach <= 0)
+                return trail;
+            var share = (behind - trail) / reach;
+            return trail + reach * share / Math.Pow(1 + Math.Pow(share, 4), 0.25); // all but itself till near the edge
         }
     }
+
+    /// <summary>One frame of the view, for tests.</summary>
+    internal void ViewFrame(double ms) => MoveView(Now, ms);
+
+    /// <summary>Where the pointer is drawn, on the PC. For tests.</summary>
+    internal Vector? PointerAt => _pointer;
 
     /// <summary>How far off its middle a picture can be shown without its edge coming into sight.</summary>
     private static Vector Slack(Message.View view, Size pad, double zoom) =>
@@ -226,6 +289,12 @@ public sealed partial class DeckControl
         ZoomAt = (touch.Last.X - track.X) / track.Width;
     }
 
+    /// <summary>
+    /// How far the picture's middle is from the pad's, in the PC's pixels. A picture may be drawn before the camera has
+    /// moved on to it, so without following it's always none.
+    /// </summary>
+    internal Vector PictureOff => IsFollowing && _view?.Mouse is var (x, y) && _camera is { } camera ? new Vector(x, y) - camera : default;
+
     private void DrawView(DrawingContext context, Rect r)
     {
         if (_picture is not null && _view is not null)
@@ -233,13 +302,20 @@ public sealed partial class DeckControl
             // By what it shows, not its own size, so zooming doesn't wait for the next. The pad may be growing just now.
             var zoom = Math.Max(ZoomOf(_shownAt), LeastFor(_view, r.Size));
             var slack = Slack(_view, r.Size, zoom);
-            var off = _view.Mouse is var (x, y) && _camera is { } camera ? new Vector(x, y) - camera : default;
-            var center = r.Center + new Vector(Math.Clamp(off.X, -slack.X, slack.X), Math.Clamp(off.Y, -slack.Y, slack.Y)) * zoom;
+            var off = PictureOff;
+            off = new Vector(Math.Clamp(off.X, -slack.X, slack.X), Math.Clamp(off.Y, -slack.Y, slack.Y));
+            var center = r.Center + off * zoom;
             var size = new Size(_view.Width * zoom, _view.Height * zoom);
             using (context.PushClip(new RoundedRect(r, 14)))
             using (context.PushOpacity(Math.Clamp((Now - _appearedAt) / AppearMs, 0, 1)))
             using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.MediumQuality }))
                 context.DrawImage(_picture, new Rect(center.X - size.Width / 2, center.Y - size.Height / 2, size.Width, size.Height));
+            if (_watched.How == Viewing.Pointed && _pointerShape is { } shape)
+            {
+                var at = r.Center - _hot * zoom + (IsFollowing && _view.Mouse is var (mx, my) && _pointer is { } pointer ? (pointer - new Vector(mx, my) + off) * zoom : default);
+                using (context.PushClip(new RoundedRect(r, 14)))
+                    context.DrawImage(shape, new Rect(at, new Size(shape.PixelSize.Width, shape.PixelSize.Height) * zoom));
+            }
             return;
         }
         var text = _status switch

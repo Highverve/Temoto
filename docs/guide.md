@@ -5,6 +5,7 @@
 - **Shift, Ctrl, Alt:** tap for the next key, double-tap to lock, or hold while pressing others. Win: tap, then a key; tap twice for the Start menu.
 - **Hold a letter** for its corner symbol and accents; slide to choose.
 - **Slide on the space bar** to move the caret (with Shift to select, with Ctrl by words).
+- **Hold Backspace** and slide left to strike out words; let go to delete them, or slide back first to keep them. Slide up before letting go to highlight them instead, for Copy, Cut or Paste. Past the middle it runs on by itself. Words from before what you typed here show as grey blocks. Settings > Keyboard turns this off, and then holding repeats. Terminals and some games don't select text this way.
 - **Trackpad:** tap to click, two fingers to right-click or scroll, three to middle-click; tap, then hold and move to drag.
 - **PC's screen on the pad:** the eye at the bottom shows the PC's screen around its mouse, and the bar above it zooms. The view glides after the mouse; Settings > Mouse has how smoothly, or turns that off. It is sent only while it's showing, over the same encrypted connection, and never kept. To rule it out, turn off "Let paired phones see the screen around the mouse" on the PC.
 - **Scroll wheel:** touch or drag the dot off the middle and hold; it scrolls steadily, faster the farther out. Let go to stop. Lying down, left is up and right is down.

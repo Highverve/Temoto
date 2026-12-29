@@ -9,7 +9,8 @@ namespace Temoto.Client;
 public sealed partial class MainViewModel
 {
     /// <param name="Finish">What to do with the text.</param>
-    private sealed record Entry(string Title, string Note, string Button, int Longest, Func<string, bool> IsGood, Action<string> Finish);
+    /// <param name="IsLong">It may have several lines.</param>
+    private sealed record Entry(string Title, string Note, string Button, int Longest, Func<string, bool> IsGood, Action<string> Finish, bool IsLong = false);
 
     private Entry? _entry;
 
@@ -18,6 +19,7 @@ public sealed partial class MainViewModel
     public string? EntryNote => _entry?.Note;
     public string? EntryButton => _entry?.Button;
     public int EntryLongest => _entry?.Longest ?? 0;
+    public bool IsEntryLong => _entry?.IsLong == true;
     public bool IsEntryNumeric => _entry?.Longest == AddressLength;
 
     [ObservableProperty]
@@ -31,7 +33,7 @@ public sealed partial class MainViewModel
         if (entry is null && _entry is null)
             return;
         _entry = entry;
-        foreach (var name in new[] { nameof(EntryNote), nameof(EntryButton), nameof(EntryLongest), nameof(IsEntryNumeric), nameof(PageTitle) })
+        foreach (var name in new[] { nameof(EntryNote), nameof(EntryButton), nameof(EntryLongest), nameof(IsEntryNumeric), nameof(IsEntryLong), nameof(PageTitle) })
             OnPropertyChanged(name);
         EntryText = text;
         OnPropertyChanged(nameof(IsBrowsing));

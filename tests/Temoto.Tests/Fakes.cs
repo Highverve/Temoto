@@ -48,6 +48,14 @@ internal sealed class FakeClips : IClipboardHistory
     public Task<bool> UseAsync(ushort clip) { lock (Used) Used.Add(clip); return Task.FromResult(clip < 5); }
 }
 
+internal sealed class FakeSound : ISound
+{
+    public static volatile Message.Sound Now = new(40, false, Microphone.On);
+    public Message.Sound Read() => Now;
+    public void SetVolume(int percent) => Now = Now with { Percent = (byte)percent };
+    public void SetMuted(bool isMicrophone, bool muted) => Now = isMicrophone ? Now with { Microphone = muted ? Microphone.Muted : Microphone.On } : Now with { Muted = muted };
+}
+
 internal sealed class FakePlatform : IPlatform
 {
     public string DeviceName => "Test phone";

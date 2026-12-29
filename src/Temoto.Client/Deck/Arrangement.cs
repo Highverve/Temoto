@@ -1,12 +1,12 @@
 namespace Temoto.Client.Deck;
 
-/// <summary>The pieces that can be moved around. The last two are only apart when the keyboard is split, and then Keyboard is its left half.</summary>
-public enum DeckGroup { Keyboard, Pad, Buttons, Wheel, Apps, KeyboardRight, Typed }
+/// <summary>The pieces that can be moved around. KeyboardRight and Typed are only apart when the keyboard is split, and then Keyboard is its left half.</summary>
+public enum DeckGroup { Keyboard, Pad, Buttons, Wheel, Apps, KeyboardRight, Typed, Shortcuts, Volume }
 
 /// <summary>
 /// The groups' order, in lines: in portrait rows from the top, each from left to right; in landscape columns from
 /// the left, each from top to bottom. The keyboard and pad are never in the same line, as there isn't room for both.
-/// The apps came later, and are only in it once they've been added. Kept in the settings as text, such as "Pad,Wheel|Buttons|Keyboard".
+/// The apps, shortcuts and volume came later, and are only in it once they've been added. Kept in the settings as text, such as "Pad,Wheel|Buttons|Keyboard".
 /// A split keyboard, in landscape only, has an arrangement of its own, with each half and the typed text in it.
 /// </summary>
 public static class Arrangement
@@ -15,7 +15,7 @@ public static class Arrangement
     public const string DefaultLandscape = "Keyboard|Pad,Buttons|Wheel";
     private const int MostInLine = 3;
 
-    /// <summary>Reads one, falling back to the usual if it isn't each group exactly once, but for the apps.</summary>
+    /// <summary>Reads one, falling back to the usual if it isn't each group exactly once, but for those that came later.</summary>
     public static List<List<DeckGroup>> Read(string? text, bool isPortrait, bool isSplit = false)
     {
         List<List<DeckGroup>> lines = [];
@@ -32,8 +32,8 @@ public static class Arrangement
         if (!isSplit && !lines.Any(l => l.Contains(DeckGroup.Wheel)))
             lines = WithWheel(lines, isPortrait);
         var all = lines.SelectMany(l => l).ToList();
-        var needed = Enum.GetValues<DeckGroup>().Where(g => g != DeckGroup.Apps && (isSplit || g is not (DeckGroup.KeyboardRight or DeckGroup.Typed)));
-        var isWhole = all.Where(g => g != DeckGroup.Apps).Order().SequenceEqual(needed) && all.Distinct().Count() == all.Count && lines.All(l => l.Count > 0) && Fits(lines, isPortrait);
+        var needed = Enum.GetValues<DeckGroup>().Where(g => !IsLater(g) && (isSplit || g is not (DeckGroup.KeyboardRight or DeckGroup.Typed)));
+        var isWhole = all.Where(g => !IsLater(g)).Order().SequenceEqual(needed) && all.Distinct().Count() == all.Count && lines.All(l => l.Count > 0) && Fits(lines, isPortrait);
         return isWhole ? lines : isSplit ? Read(Split(null), isPortrait, isSplit) : Read(isPortrait ? DefaultPortrait : DefaultLandscape, isPortrait);
     }
 
@@ -76,6 +76,9 @@ public static class Arrangement
         return lines;
     }
 
+    /// <summary>It's only in an arrangement once it has been added.</summary>
+    public static bool IsLater(DeckGroup group) => group is DeckGroup.Apps or DeckGroup.Shortcuts or DeckGroup.Volume;
+
     public static bool IsKeyboard(DeckGroup group) => group is DeckGroup.Keyboard or DeckGroup.KeyboardRight;
 
     /// <summary>Whether this group shares a line with the keyboard, or is the keyboard and shares its own, not counting the typed text.</summary>
@@ -89,12 +92,24 @@ public static class Arrangement
 
     public static string Write(IEnumerable<IEnumerable<DeckGroup>> lines) => string.Join('|', lines.Select(l => string.Join(',', l)));
 
-    /// <summary>Puts in the apps, if they aren't yet: by the keyboard (or if it's split, the pad), lying flat, or else in a line of their own.</summary>
+    /// <summary>
+    /// Puts in one that came later, if it isn't yet: by the keyboard (or if it's split, the pad), lying flat, or else in a
+    /// line of its own. The volume goes by the wheel, upright like it.
+    /// </summary>
     public static string? With(string? text, DeckGroup group, bool isPortrait, bool isSplit = false)
     {
         var lines = Read(text, isPortrait, isSplit);
         if (lines.Any(l => l.Contains(group)))
             return text;
+        if (group == DeckGroup.Volume)
+        {
+            var wheel = lines.FindIndex(l => l.Contains(DeckGroup.Wheel));
+            if (isPortrait && lines[wheel].Contains(DeckGroup.Pad) && lines[wheel].Count < MostInLine)
+                lines[wheel].Insert(lines[wheel].IndexOf(DeckGroup.Wheel) + 1, group);
+            else
+                lines.Insert(isPortrait ? wheel : wheel + 1, [group]);
+            return Write(lines);
+        }
         if (isSplit)
         {
             var pad = lines.FindIndex(l => l.Contains(DeckGroup.Pad));

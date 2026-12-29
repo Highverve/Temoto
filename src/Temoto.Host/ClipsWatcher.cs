@@ -10,11 +10,11 @@ internal sealed class ClipsWatcher(Func<IClipboardHistory> open, Func<bool> isAl
 
     private readonly SemaphoreSlim _changed = new(0);
     private readonly ConcurrentQueue<Message> _asked = new();
-    private volatile bool _isWanted;
+    private volatile Message.WatchClips _wanted = new(false);
 
-    public void Watch(bool isWanted)
+    public void Watch(Message.WatchClips wanted)
     {
-        _isWanted = isWanted;
+        _wanted = wanted;
         _changed.Release();
     }
 
@@ -43,13 +43,15 @@ internal sealed class ClipsWatcher(Func<IClipboardHistory> open, Func<bool> isAl
                 else if (asked is Message.PasteClip paste && from is not null && await from.UseAsync(paste.Id))
                     Paste();
             }
-            if (!_isWanted)
+            if (!_wanted.On)
             {
                 told = null;
                 await _changed.WaitAsync(cancel);
                 continue;
             }
             var now = isAllowed() ? await (history ??= open()).ListAsync() : Message.Clips.TurnedOff;
+            if (!_wanted.WithEnds)
+                now = now with { Items = [.. now.Items.Select(c => c with { End = null, IsEndAll = false })] };
             if (!now.Equals(told))
             {
                 await send(told = now, cancel);

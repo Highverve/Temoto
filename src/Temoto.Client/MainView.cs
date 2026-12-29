@@ -37,9 +37,10 @@ public sealed class MainView : UserControl
 
         _deck.SettingsRequested += model.ShowSettings;
         _deck.ProfilesRequested += model.ShowProfiles;
+        _deck.ShortcutRequested += model.ShowShortcut;
         model.ArrangeRequested += _deck.Edit;
         model.SettingsRequested += _deck.EndEdit;
-        _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing, model.Status.HasApps, model.Status.HasClips);
+        _deck.SetStatus(model.StatusText, model.IsConnected, model.Viewing, model.Status.HasApps, model.Status.HasClips, model.Status.HasSound);
         _deck.CopyRequested += Copy;
         model.CopyRequested += Copy;
         model.PropertyChanged += OnModelChanged;
@@ -64,6 +65,9 @@ public sealed class MainView : UserControl
 
     /// <summary>What was copied on the PC, from any thread.</summary>
     public void ShowClips(Message news) => _deck.ShowClips(news);
+
+    /// <summary>The PC's volume, from any thread.</summary>
+    public void ShowSound(Message.Sound news) => _deck.ShowSound(news);
 
     private async void Copy(string text)
     {
@@ -166,7 +170,7 @@ public sealed class MainView : UserControl
         }
         else if (e.PropertyName == nameof(MainViewModel.StatusText))
         {
-            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.Viewing, _model.Status.HasApps, _model.Status.HasClips);
+            _deck.SetStatus(_model.StatusText, _model.IsConnected, _model.Viewing, _model.Status.HasApps, _model.Status.HasClips, _model.Status.HasSound);
         }
         else if (e.PropertyName == nameof(MainViewModel.IsTyping))
         {

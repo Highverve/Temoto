@@ -67,7 +67,7 @@ public sealed partial class DeckControl
         if (place.Group is not { } group)
             return;
         var side = Side.Showing(group, place.Part == Part.AddButton);
-        if (place.Part == Part.AddButton && group == DeckGroup.Apps)
+        if (place.Part == Part.AddButton && Arrangement.IsLater(group))
         {
             side = side with
             {
@@ -120,7 +120,7 @@ public sealed partial class DeckControl
     {
         Fill(context, Palette.Mix(_palette.Key, _palette.Accent, heat), r, 10);
         var front = Palette.Mix(_palette.Text, _palette.OnAccent, Math.Round(heat * 6) / 6);
-        var icon = group switch { DeckGroup.Keyboard => Icon.Keyboard, DeckGroup.Pad => Icon.Pad, DeckGroup.Buttons => Icon.Mouse, DeckGroup.Wheel => Icon.Wheel, DeckGroup.Typed => Icon.Minus, _ => Icon.Apps };
+        var icon = group switch { DeckGroup.Keyboard => Icon.Keyboard, DeckGroup.Pad => Icon.Pad, DeckGroup.Buttons => Icon.Mouse, DeckGroup.Wheel => Icon.Wheel, DeckGroup.Typed => Icon.Minus, DeckGroup.Shortcuts => Icon.Bolt, DeckGroup.Volume => Icon.Speaker, _ => Icon.Apps };
         DrawIcon(context, icon, new Point(r.Center.X + 6, r.Y + 19), 21 * swell, front);
         if (group == DeckGroup.Buttons)
             DrawIcon(context, Icon.MouseLeft, new Point(r.Center.X + 6, r.Y + 19), 21 * swell, front);

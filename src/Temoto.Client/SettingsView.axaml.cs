@@ -23,10 +23,13 @@ public sealed partial class SettingsView : UserControl
     {
         InitializeComponent();
         _scroll = new PanScroll(Page);
-        ProfileList.AddHandler(PointerPressedEvent, GripPressed);
-        ProfileList.AddHandler(PointerMovedEvent, GripMoved);
-        ProfileList.AddHandler(PointerReleasedEvent, (_, e) => DropRow(e.Pointer, isMeant: true));
-        ProfileList.AddHandler(PointerCaptureLostEvent, (_, e) => DropRow(e.Pointer, isMeant: false));
+        foreach (var list in new[] { ProfileList, ShortcutList })
+        {
+            list.AddHandler(PointerPressedEvent, GripPressed);
+            list.AddHandler(PointerMovedEvent, GripMoved);
+            list.AddHandler(PointerReleasedEvent, (_, e) => DropRow(e.Pointer, isMeant: true));
+            list.AddHandler(PointerCaptureLostEvent, (_, e) => DropRow(e.Pointer, isMeant: false));
+        }
     }
 
     /// <summary>Puts the caret in the box for typing, which brings up the keyboard.</summary>
@@ -35,23 +38,27 @@ public sealed partial class SettingsView : UserControl
         if (_model is not { IsTyping: true } || EntryBox.IsFocused)
             return;
         TextInputOptions.SetContentType(EntryBox, _model.IsEntryNumeric ? TextInputContentType.Number : TextInputContentType.Normal);
-        TextInputOptions.SetReturnKeyType(EntryBox, TextInputReturnKeyType.Done);
+        TextInputOptions.SetReturnKeyType(EntryBox, _model.IsEntryLong ? TextInputReturnKeyType.Return : TextInputReturnKeyType.Done);
+        TextInputOptions.SetMultiline(EntryBox, _model.IsEntryLong);
         TextInputOptions.SetAutoCapitalization(EntryBox, true);
         EntryBox.Focus();
-        EntryBox.SelectAll();
+        if (_model.IsEntryLong)
+            EntryBox.CaretIndex = EntryBox.Text?.Length ?? 0;
+        else
+            EntryBox.SelectAll();
     }
 
     private void OnEntryKey(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || _model?.SaveEntryCommand.CanExecute(null) != true)
+        if (e.Key != Key.Enter || _model?.IsEntryLong == true || _model?.SaveEntryCommand.CanExecute(null) != true)
             return;
         e.Handled = true;
         _model.SaveEntryCommand.Execute(null);
     }
 
-    // ---- Dragging a layout to another place in the list ----
+    // ---- Dragging a layout or a shortcut to another place in its list ----
 
-    private sealed record DraggedRow(IPointer Pointer, int From, double StartY, List<Control> Rows)
+    private sealed record DraggedRow(ItemsControl List, IPointer Pointer, int From, double StartY, List<Control> Rows)
     {
         public int To { get; set; } = From;
     }
@@ -62,13 +69,14 @@ public sealed partial class SettingsView : UserControl
     {
         if (_dragged is not null || (e.Source as Visual)?.GetSelfAndVisualAncestors().Any(v => v is Control { Tag: "grip" }) != true)
             return;
-        var rows = Enumerable.Range(0, ProfileList.ItemCount).Select(ProfileList.ContainerFromIndex).OfType<Control>().ToList();
-        var y = e.GetPosition(ProfileList).Y;
+        var list = (ItemsControl)sender!;
+        var rows = Enumerable.Range(0, list.ItemCount).Select(list.ContainerFromIndex).OfType<Control>().ToList();
+        var y = e.GetPosition(list).Y;
         var from = rows.FindIndex(r => y >= r.Bounds.Top && y < r.Bounds.Bottom);
         if (from < 0)
             return;
-        _dragged = new DraggedRow(e.Pointer, from, y, rows);
-        e.Pointer.Capture(ProfileList);
+        _dragged = new DraggedRow(list, e.Pointer, from, y, rows);
+        e.Pointer.Capture(list);
         e.Handled = true;
         rows[from].ZIndex = 1;
         foreach (var row in rows.Where((_, i) => i != from))
@@ -81,7 +89,7 @@ public sealed partial class SettingsView : UserControl
             return;
         var rows = drag.Rows;
         var own = rows[drag.From].Bounds;
-        var by = Math.Clamp(e.GetPosition(ProfileList).Y - drag.StartY, rows[0].Bounds.Top - own.Top, rows[^1].Bounds.Bottom - own.Bottom);
+        var by = Math.Clamp(e.GetPosition(drag.List).Y - drag.StartY, rows[0].Bounds.Top - own.Top, rows[^1].Bounds.Bottom - own.Bottom);
         rows[drag.From].RenderTransform = Shifted(by);
         // Halfway over another, that one makes way.
         var middle = own.Center.Y + by;
@@ -104,8 +112,12 @@ public sealed partial class SettingsView : UserControl
         pointer.Capture(null);
         foreach (var row in drag.Rows)
             (row.Transitions, row.RenderTransform, row.ZIndex) = (null, null, 0);
-        if (isMeant)
+        if (!isMeant)
+            return;
+        if (drag.List == ProfileList)
             _model?.MoveProfile(drag.From, drag.To);
+        else if (drag.From != drag.To)
+            _model?.MoveShortcut(drag.From, drag.To);
     }
 
     protected override void OnDataContextChanged(EventArgs e)

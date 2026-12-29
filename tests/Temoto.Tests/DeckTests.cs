@@ -437,7 +437,7 @@ public sealed class DeckTests
         await s.Tap("add.Keyboard");
         await s.Frames(500);
         await s.Shot($"editing-all-{angle}");
-        Assert.All(Enum.GetValues<DeckGroup>(), g => Assert.True(Side().Shows(g)));
+        Assert.All(Enum.GetValues<DeckGroup>().Where(g => g is not (DeckGroup.Shortcuts or DeckGroup.Volume)), g => Assert.True(Side().Shows(g)));
 
         // By its middle: it stays under the finger, and goes where it's let go.
         var before = Side().Arrangement;
@@ -573,7 +573,7 @@ public sealed class DeckTests
         s.Deck.SetStatus("DESK", true); // an earlier PC, which would hang up
         Assert.Empty(s.Sent);
         s.Deck.SetStatus("DESK", true, Viewing.None, hasApps: true, hasClips: true);
-        Assert.Equal([new Message.WatchClips(true)], s.Sent);
+        Assert.Equal([new Message.WatchClips(true, true)], s.Sent);
         s.Deck.ShowClips(new Message.Clips(ClipsState.HistoryOff, []));
         await s.Frames(60);
         await s.Shot($"clips-off-{name}");
@@ -638,7 +638,7 @@ public sealed class DeckTests
         s.Model.ShowSettings(false);
         Assert.Equal(new Message.WatchClips(false), s.Sent[^1]);
         s.Model.GoBack();
-        Assert.Equal(new Message.WatchClips(true), s.Sent[^1]);
+        Assert.Equal(new Message.WatchClips(true, true), s.Sent[^1]);
         s.Deck.Edit();
         Assert.Equal(new Message.WatchClips(false), s.Sent[^1]);
         s.Deck.EndEdit();
@@ -1533,5 +1533,254 @@ public sealed class DeckTests
         s.Model.IsSettingsOpen = false;
         await s.Frames(100);
         await s.Shot("landscape-light");
+    });
+
+    [Fact]
+    public Task Every_icon_can_be_drawn() => Run(s =>
+    {
+        Assert.All(MaterialIcons.All, icon =>
+        {
+            var bounds = icon.Shape.Bounds;
+            Assert.True(bounds.Width > 1 && bounds.Height > 1 && new Rect(-3, -3, 30, 30).Contains(bounds), $"{icon.Name} {bounds}");
+        });
+        return Task.CompletedTask;
+    });
+
+    [Theory, InlineData(0, false, false), InlineData(90, false, false), InlineData(90, true, false), InlineData(0, false, true), InlineData(90, true, true)]
+    public Task The_numbers_have_a_page_of_their_own(int angle, bool isSplit, bool isRadial) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Settings.Portrait = s.Settings.Portrait with { RadialKeyboard = isRadial };
+        s.Settings.Landscape = s.Settings.Landscape with { SplitKeyboard = isSplit, RadialKeyboard = isRadial };
+        await s.Frames(500);
+        var size = s.Find("card.Pad");
+        await s.Tap(isRadial ? "below0.0" : "key1.0"); // ?123
+        await s.Frames(200);
+        await s.Shot($"symbols-{angle}-{isSplit}-{isRadial}");
+        await s.Tap(isRadial ? "below0.2" : "key1.2");
+        await s.Frames(200);
+        Assert.Equal(size, s.Find("card.Pad")); // nothing else moves
+        await s.Shot($"numbers-{angle}-{isSplit}-{isRadial}");
+        s.Sent.Clear();
+        foreach (var key in isSplit ? new[] { "key4.4", "key4.0", "key3.5", "key1.2" } : ["key4.1", "key3.4", "key3.2", "key1.2"])
+            await s.Tap(key);
+        Assert.Equal(isSplit ? "7+50" : "7*50", string.Concat(s.Sent.OfType<Message.Text>().Select(t => t.Value)));
+        await s.Tap("key1.0"); // ABC
+        await s.Frames(200);
+        await s.Tap(isRadial ? "inner0.0" : "key4.2");
+        Assert.Equal(new Message.Text("e"), s.Sent[^1]);
+    });
+
+    [Theory, InlineData(0), InlineData(90)]
+    public Task The_volume_goes_by_how_far_the_finger_does(int angle) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        await s.Frames(500);
+        await s.Tap("swap", hold: 600);
+        await s.Frames(500);
+        await s.Shot($"volume-adding-{angle}");
+        await s.Tap("add.Volume");
+        await s.Tap("done");
+        await s.Frames(500);
+        await s.Shot($"volume-none-{angle}");
+        Assert.DoesNotContain(s.Sent, m => m is Message.WatchSound);
+        s.Deck.SetStatus("DESK", true); // an earlier PC, which would hang up
+        await s.Tap("mute");
+        await s.Shot($"volume-old-{angle}");
+        Assert.Empty(s.Sent);
+        s.Deck.SetStatus("DESK", true, hasSound: true);
+        Assert.Equal([new Message.WatchSound(true)], s.Sent);
+        s.Deck.ShowSound(new Message.Sound(40, false, Microphone.On));
+        await s.Frames(200);
+        await s.Shot($"volume-{angle}");
+
+        s.Sent.Clear();
+        await s.Tap("volume"); // only a touch changes nothing
+        Assert.Empty(s.Sent);
+        var (from, up) = (s.Find("volume"), angle == 0 ? new Point(0, -60) : new Point(60, 0));
+        s.Window.MouseDown(from, MouseButton.Left);
+        await SlideTo(s, from, from + up);
+        s.Deck.ShowSound(new Message.Sound(41, false, Microphone.On)); // from before the last of it
+        await s.Frames(60);
+        await s.Shot($"volume-sliding-{angle}");
+        s.Window.MouseUp(from + up, MouseButton.Left);
+        var set = s.Sent.Cast<Message.SetVolume>().Select(m => (int)m.Percent).ToList();
+        Assert.Equal(set.Order(), set);
+        Assert.InRange(set[^1], 55, 80);
+
+        s.Sent.Clear();
+        s.Deck.ShowSound(new Message.Sound((byte)set[^1], false, Microphone.On));
+        await s.Frames(50);
+        await s.Tap("mute");
+        await s.Tap("microphone");
+        await s.Tap("microphone");
+        Assert.Equal([new Message.SetMuted(false, true), new Message.SetMuted(true, true), new Message.SetMuted(true, false)], s.Sent);
+        await s.Tap("microphone");
+        await s.Frames(800);
+        await s.Shot($"volume-muted-{angle}");
+        s.Deck.ShowSound(new Message.Sound(null, false, Microphone.None));
+        await s.Frames(60);
+        await s.Shot($"volume-nothing-{angle}");
+        s.Sent.Clear();
+        s.Model.ShowSettings(false);
+        Assert.Equal([new Message.WatchSound(false)], s.Sent);
+    });
+
+    [Theory, InlineData(0), InlineData(90)]
+    public Task Shortcuts_press_type_scroll_and_open_their_settings(int angle) => Run(async s =>
+    {
+        s.Platform.Hold(angle);
+        s.Deck.SetStatus("DESK", true);
+        s.Deck.Edit();
+        await s.Frames(500);
+        await s.Tap("add.Shortcuts");
+        s.Deck.EndEdit();
+        await s.Frames(500);
+        await s.Shot($"shortcuts-{angle}");
+        // The canvas's (x, y) is at the window's (411 - y, x) in landscape.
+        Point Along(double x, double y = 0) => s.Find("shortcuts") + (angle == 0 ? new Point(x, y) : new Point(-y, x));
+        async Task Tap(Point at, int hold = 30)
+        {
+            s.Window.MouseDown(at, MouseButton.Left);
+            await s.Frames(hold);
+            s.Window.MouseUp(at, MouseButton.Left);
+            await s.Frames(30);
+        }
+
+        s.Settings.Shortcuts = [new("Tab back", "keyboard_tab", "Ctrl+Shift+t")];
+        s.Sent.Clear();
+        await Tap(Along(0));
+        Assert.Equal([new Message.Key(PcKey.Ctrl, true), new Message.Key(PcKey.Shift, true), new Message.Text("t"), new Message.Key(PcKey.Shift, false), new Message.Key(PcKey.Ctrl, false)], s.Sent);
+        s.Settings.Shortcuts = [new("Bye", null, null, new string('x', 299) + "😀\nTemoto")];
+        s.Sent.Clear();
+        await Tap(Along(0));
+        Assert.Equal([new Message.Text(new string('x', 299)), new Message.Text("😀"), new Message.Key(PcKey.Enter, true), new Message.Key(PcKey.Enter, false), new Message.Text("Temoto")], s.Sent);
+        await s.Shot($"shortcuts-one-{angle}");
+        s.Settings.Shortcuts = [new("Next", null, "NextTrack")];
+        s.Sent.Clear();
+        await Tap(Along(0));
+        Assert.Empty(s.Sent); // that PC would hang up
+        await s.Shot($"shortcuts-old-{angle}");
+        s.Deck.SetStatus("DESK", true, hasSound: true);
+        await Tap(Along(0));
+        Assert.Equal(new Message.Key(PcKey.NextTrack, true), s.Sent[0]);
+
+        // More than fit.
+        s.Settings.Shortcuts = [.. Enumerable.Range(0, 40).Select(i => new Shortcut($"No. {i}", i % 3 == 0 ? null : "bolt", null, $"{i},"))];
+        await s.Frames(100);
+        s.Sent.Clear();
+        s.Window.MouseDown(Along(60), MouseButton.Left);
+        await SlideTo(s, Along(60), Along(-90));
+        await s.Frames(100); // at rest, so it doesn't glide on
+        s.Window.MouseUp(Along(-90), MouseButton.Left);
+        Assert.Empty(s.Sent);
+        await s.Shot($"shortcuts-many-{angle}");
+        await Tap(Along(0, -10));
+        var hit = int.Parse(Assert.IsType<Message.Text>(Assert.Single(s.Sent)).Value.TrimEnd(','));
+        Assert.InRange(hit, 3, 12);
+
+        s.Sent.Clear();
+        await Tap(Along(0, -10), hold: 600);
+        Assert.Empty(s.Sent.OfType<Message.Text>());
+        Assert.True(s.Model.IsSettingsOpen);
+        Assert.Equal((SettingsPage.Shortcut, $"No. {hit}"), (s.Model.Page, s.Model.PageTitle));
+        s.Model.CloseSettingsCommand.Execute(null);
+        s.Settings.Shortcuts = [];
+        await s.Frames(100);
+        await s.Shot($"shortcuts-empty-{angle}");
+        await Tap(Along(0));
+        Assert.Equal(SettingsPage.Shortcuts, s.Model.Page);
+    });
+
+    [Fact]
+    public Task Shortcuts_are_made_in_the_settings_and_belong_to_the_profile() => Run(async s =>
+    {
+        s.Model.ShowSettings(false);
+        await s.Frames(300);
+        await s.Frames(400);
+        await s.Shot("shortcut-home");
+        s.Model.OpenPageCommand.Execute(SettingsPage.Shortcuts);
+        await s.Frames(400);
+        await s.Shot("shortcut-list");
+        Assert.Equal(12, s.Model.Shortcuts.Count);
+        s.Model.AddShortcutsCommand.Execute("Editing"); // all there
+        Assert.Equal(12, s.Model.Shortcuts.Count);
+        s.Model.AddShortcutsCommand.Execute("Media");
+        Assert.Equal(18, s.Model.Shortcuts.Count);
+        s.Model.MoveShortcut(0, 2);
+        Assert.Equal(["Redo", "Cut", "Undo"], s.Model.Shortcuts.Take(3).Select(r => r.Name));
+
+        s.Model.AddShortcutCommand.Execute(null);
+        s.Model.EntryText = "Mine";
+        s.Model.SaveEntryCommand.Execute(null);
+        Assert.Equal((SettingsPage.Shortcut, "Mine", "No key yet"), (s.Model.Page, s.Model.PageTitle, s.Model.ShortcutDetail));
+        s.Model.WithCtrl = s.Model.WithShift = true;
+        Assert.Null(s.Settings.Shortcuts[^1].Keys);
+        s.Model.ShortcutKey = s.Model.KeyOptions.First(k => k.Label == "F5");
+        Assert.Equal("Ctrl+Shift+F5", s.Settings.Shortcuts[^1].Keys);
+        s.Model.ChooseIconCommand.Execute(null);
+        await s.Frames(400);
+        await s.Shot("shortcut-icons");
+        var first = s.Model.Icons.Count;
+        s.Model.ShowMoreIconsCommand.Execute(null);
+        Assert.Equal(2 * first, s.Model.Icons.Count);
+        s.Model.SearchIconsCommand.Execute(null);
+        s.Model.EntryText = "rocket";
+        s.Model.SaveEntryCommand.Execute(null);
+        await s.Frames(400);
+        await s.Shot("shortcut-icons-found");
+        Assert.False(s.Model.HasMoreIcons);
+        s.Model.UseIconCommand.Execute(s.Model.Icons[0]);
+        Assert.Contains("rocket", s.Settings.Shortcuts[^1].Icon);
+        await s.Frames(400);
+        await s.Shot("shortcut-keys");
+
+        s.Model.ShortcutKind = 1;
+        s.Model.EditShortcutTextCommand.Execute(null);
+        await s.Frames(1200);
+        s.Model.EntryText = "Best,\nme";
+        await s.Frames(400);
+        await s.Shot("shortcut-typing");
+        s.Model.SaveEntryCommand.Execute(null);
+        await s.Frames(400);
+        await s.Shot("shortcut-text");
+        Assert.Equal("Best,\nme", s.Settings.Shortcuts[^1].Text);
+        s.Model.ShortcutKind = 0; // and back again, which forgets neither
+        Assert.Equal("Ctrl + Shift + F5", s.Model.ShortcutDetail);
+
+        // Kept in the file, and apart from another profile's.
+        using (var folder = new TempFolder())
+        {
+            using (var store = new SettingsStore(folder.Path))
+                store.Current.Shortcuts = s.Settings.Shortcuts;
+            using var again = new SettingsStore(folder.Path);
+            Assert.Equal(s.Settings.Shortcuts, again.Current.Shortcuts);
+        }
+        s.Settings.CopyProfile(0);
+        s.Settings.Shortcuts = [];
+        s.Settings.UseProfile(0);
+        Assert.Equal(19, s.Settings.Shortcuts.Count);
+        s.Model.GoBack();
+        Assert.Equal((SettingsPage.Shortcuts, 19), (s.Model.Page, s.Model.Shortcuts.Count));
+        s.Model.OpenShortcutCommand.Execute(s.Model.Shortcuts[^1]);
+        s.Model.DeleteShortcutCommand.Execute(null);
+        Assert.Equal(19, s.Settings.Shortcuts.Count);
+        s.Model.DeleteShortcutCommand.Execute(null);
+        Assert.Equal((SettingsPage.Shortcuts, 18), (s.Model.Page, s.Model.Shortcuts.Count));
+
+        s.Platform.Hold(90);
+        s.Settings.Landscape = s.Settings.Landscape with { Arrangement = Arrangement.With(null, DeckGroup.Shortcuts, isPortrait: false) };
+        await s.Frames(400);
+        await s.Frames(400);
+        await s.Shot("shortcut-list-landscape");
+        s.Model.OpenPageCommand.Execute(SettingsPage.Layout);
+        s.Model.EditedSide = 1;
+        Assert.Equal(0, s.Model.SideShortcutLines);
+        s.Model.SideShortcutLines = 2;
+        Assert.Equal(3, s.Settings.Landscape.ShortcutLines);
+        s.Model.CloseSettingsCommand.Execute(null);
+        await s.Frames(400);
+        await s.Frames(400);
+        await s.Shot("shortcut-three-rows");
     });
 }

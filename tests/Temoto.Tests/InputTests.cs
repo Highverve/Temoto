@@ -208,17 +208,18 @@ public sealed class InputTests
     }
 
     /// <summary>Everything that dragging can get to, however many drags it takes.</summary>
-    private static List<string> Arrangements(bool isPortrait, bool hasApps, bool isSplit)
+    private static List<string> Arrangements(bool isPortrait, bool hasApps, bool isSplit, bool hasLater)
     {
-        if (isSplit)
+        if (isSplit || hasLater)
         {
             // Far too many for all of them: a long wander through them instead, the same every time.
             var random = new Random(1);
-            List<string> some = [Arrangement.Split(hasApps ? Arrangement.With(null, DeckGroup.Apps, isPortrait: false) : null)];
+            var first = hasApps ? Arrangement.With(null, DeckGroup.Apps, isPortrait) : Arrangement.Write(Arrangement.Read(null, isPortrait));
+            List<string> some = [isSplit ? Arrangement.Split(first) : first!];
             while (some.Count < 500)
             {
-                var all = Enum.GetValues<DeckGroup>().Where(g => hasApps || g != DeckGroup.Apps).ToList();
-                var moves = Arrangement.Moves(some[^1], all[random.Next(all.Count)], isPortrait: false, isSplit: true);
+                var all = Enum.GetValues<DeckGroup>().Where(g => (hasApps || g != DeckGroup.Apps) && (hasLater || g is not (DeckGroup.Shortcuts or DeckGroup.Volume)) && (isSplit || g is not (DeckGroup.KeyboardRight or DeckGroup.Typed))).ToList();
+                var moves = Arrangement.Moves(some[^1], all[random.Next(all.Count)], isPortrait, isSplit);
                 some.Add(moves[random.Next(moves.Count)]);
             }
             return [.. some.Distinct()];
@@ -232,17 +233,19 @@ public sealed class InputTests
     }
 
     /// <summary>With every number of things hidden or not, and while editing.</summary>
+    [InlineData(true, true, false, false, true, true), InlineData(false, true, false, false, true, true), InlineData(false, true, true, false, true, true),
+        InlineData(true, true, false, true, true, true), InlineData(false, true, false, true, true, true), InlineData(false, true, true, true, true, true)]
     [Theory, InlineData(true, false), InlineData(false, false), InlineData(true, true), InlineData(false, true), InlineData(false, false, true), InlineData(false, true, true),
         InlineData(true, true, false, true), InlineData(false, true, false, true), InlineData(false, true, true, true),
         InlineData(true, true, false, false, true), InlineData(false, true, true, false, true), InlineData(false, true, true, true, true)]
-    public void Whatever_is_shown_wherever_it_fits_and_fills_the_space(bool isPortrait, bool hasApps, bool isSplit = false, bool isRadial = false, bool hasClips = false)
+    public void Whatever_is_shown_wherever_it_fits_and_fills_the_space(bool isPortrait, bool hasApps, bool isSplit = false, bool isRadial = false, bool hasClips = false, bool hasLater = false)
     {
         var (width, height) = isPortrait ? (411.0, 890.0) : (890.0, 411.0);
         var inside = new Rect(0, 30, width, height - 30);
-        var groups = Enum.GetValues<DeckGroup>().Where(g => g <= (hasApps ? DeckGroup.Apps : DeckGroup.Wheel)).ToList();
-        var rows = Enum.GetValues<Layer>().Select(l => KeyboardLayers.Rows(l, true)).ToList();
-        var circles = Enum.GetValues<Layer>().Select(l => isRadial ? KeyboardLayers.Radial(l, true) : null).ToList();
-        var arrangements = Arrangements(isPortrait, hasApps, isSplit);
+        var groups = Enum.GetValues<DeckGroup>().Where(g => g <= (hasApps ? DeckGroup.Apps : DeckGroup.Wheel) || (hasLater && Arrangement.IsLater(g))).ToList();
+        var rows = Enum.GetValues<Layer>().Select(l => KeyboardLayers.Rows(l, true, isSplit)).ToList();
+        var circles = Enum.GetValues<Layer>().Select(l => isRadial && l != Layer.Numbers ? KeyboardLayers.Radial(l, true) : null).ToList();
+        var arrangements = Arrangements(isPortrait, hasApps, isSplit, hasLater);
         Assert.True(arrangements.Count > 50);
         // Not every core: the tests beside it have time limits.
         Parallel.ForEach(arrangements, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, arrangement =>
@@ -252,7 +255,7 @@ public sealed class InputTests
             foreach (var isEditing in new[] { false, true })
             foreach (var share in isSplit ? new[] { 0.3, 0.5, 0.7 } : [0.5])
             {
-                bool Shows(DeckGroup g) => groups.Contains(g) && (hidden & 1 << (int)g) == 0;
+                bool Shows(DeckGroup g) => groups.Contains(g) && (g is not (DeckGroup.Shortcuts or DeckGroup.Volume) || arrangement.Contains($"{g}")) && (hidden & 1 << groups.IndexOf(g)) == 0;
                 var all = DeckLayout.Compute(new(width, height), new(0, 30, 0, 0), new DeckOptions(arrangement, share, layer, true, true, Shows, isEditing, isSplit, radial, hasClips));
                 string Why(string what) => $"{what}: {arrangement} without {hidden:b5}, editing {isEditing}";
                 void Check(bool isRight, Func<string> what) { if (!isRight) Assert.Fail(Why(what())); }
@@ -260,8 +263,8 @@ public sealed class InputTests
                 foreach (var p in all)
                 {
                     Check(inside.Contains(p.Bounds), () => $"{p.Id} is outside at {p.Bounds}");
-                    Check(!p.IsRound || p.Key!.Kind == KeyKind.Space || p.Bounds.Width >= 24, () => $"{p.Id} is {p.Bounds.Size}");
-                    Check(p.Bounds.Width >= 14 && p.Bounds.Height >= 14, () => $"{p.Id} is {p.Bounds.Size}");
+                    Check(!p.IsRound || p.Key!.Kind == KeyKind.Space || p.Bounds.Width >= (hasLater ? 14 : 24), () => $"{p.Id} is {p.Bounds.Size}");
+                    Check(Math.Min(p.Bounds.Width, p.Bounds.Height) >= (hasLater && isEditing ? 12 : 14), () => $"{p.Id} is {p.Bounds.Size}");
                 }
                 var cards = all.Where(p => p.Part == Part.Card).ToList();
                 Check(cards.Select(c => c.Group!.Value).Order().SequenceEqual(groups.Where(Shows).SelectMany(g => isSplit && g == DeckGroup.Keyboard ? [g, DeckGroup.KeyboardRight, DeckGroup.Typed] : new[] { g }).Order()), () => "not the right cards");
@@ -300,7 +303,7 @@ public sealed class InputTests
     public void The_typed_text_is_never_left_in_a_column_by_itself()
     {
         const string from = "Typed,Keyboard|Pad,Buttons|Wheel|KeyboardRight";
-        foreach (var group in Enum.GetValues<DeckGroup>().Where(g => g != DeckGroup.Apps))
+        foreach (var group in Enum.GetValues<DeckGroup>().Where(g => !Arrangement.IsLater(g)))
         {
             var moves = Arrangement.Moves(from, group, isPortrait: false, isSplit: true);
             Assert.Contains(from, moves); // back where it was
@@ -430,7 +433,7 @@ public sealed class InputTests
     [Fact]
     public void A_radial_keyboard_has_all_the_keys()
     {
-        foreach (var layer in Enum.GetValues<Layer>())
+        foreach (var layer in Enum.GetValues<Layer>().Where(l => l != Layer.Numbers)) // that's in rows then too
         {
             var radial = KeyboardLayers.Radial(layer, false);
             var keys = radial.SelectMany(h => h.Above.SelectMany(r => r).Concat(h.Inner).Concat(h.Outer).Concat(h.Below)).ToList();
@@ -447,7 +450,7 @@ public sealed class InputTests
     public void Splitting_keeps_every_key_and_gives_each_thumb_half()
     {
         foreach (var layer in Enum.GetValues<Layer>())
-        foreach (var row in KeyboardLayers.Rows(layer, true))
+        foreach (var row in KeyboardLayers.Rows(layer, true, isSplit: true))
         {
             var (left, right) = KeyboardLayers.Split(row);
             Assert.Equal(row.Where(k => k.Kind != KeyKind.Space).Select(k => (k.Kind, k.Label, k.Pc, k.Target)),
@@ -492,6 +495,16 @@ public sealed class InputTests
     }
 
     [Fact]
+    public void The_typed_line_takes_an_emoji_as_one()
+    {
+        Assert.Equal("ab", After(T("a😀"), K(PcKey.Backspace), T("b")).Text);
+        Assert.Equal("ab😀", After(T("a😀"), K(PcKey.Left), T("b")).Text);
+        Assert.Equal("ac", After(T("a😀c"), K(PcKey.Left), K(PcKey.Left), K(PcKey.Delete)).Text);
+        Assert.Equal((-2, -1, -1), (After(T("a😀c")).StepsTo(1), After(T("a😀c")).StepsTo(3), After(T("a😀")).StepsTo(2)));
+        Assert.Equal(199, After(T("😀" + new string('x', 199))).Text.Length); // never half of one
+    }
+
+    [Fact]
     public void The_typed_line_starts_over_once_the_caret_went_elsewhere()
     {
         Assert.Equal("b", After(T("a"), new Message.Button(MouseButton.Left, true), T("b")).Text);
@@ -515,4 +528,70 @@ public sealed class InputTests
     [InlineData(90, 0, OrientationMode.Portrait, 0), InlineData(0, 0, OrientationMode.Landscape, 90), InlineData(0, 270, OrientationMode.Landscape, 270), InlineData(270, 0, OrientationMode.Auto, 270)]
     public void The_lock_decides_the_way_up(int upright, int current, OrientationMode mode, int expected) =>
         Assert.Equal(expected, Turn.Choose(upright, current, mode, new Size(400, 900)));
+
+    [Fact]
+    public void A_long_paste_shows_how_it_ends()
+    {
+        TypedLine Pasted(string text, params Message[] before)
+        {
+            var (line, clip) = (After(before), Message.Clip.Of(1, text));
+            line.Paste(clip.IsWhole ? clip.Start : clip.End, clip.IsWhole || clip.IsEndAll);
+            return line;
+        }
+        Assert.Equal("ab c", Pasted("b c", T("a")).Text);
+        Assert.Equal("ab↵⇥c", Pasted("b\r\n\tc", T("a")).Text); // short, so all of it, new lines too
+        var text = string.Concat(Enumerable.Range(0, 400).Select(i => (char)('a' + i % 26)));
+        var line = Pasted(text, T("ab"), K(PcKey.Left));
+        Assert.Equal(text[^Message.Clip.LongestEnd..] + "b", line.Text); // what was before it is too far back
+        Assert.Equal(Message.Clip.LongestEnd, line.Caret);
+        Assert.False(line.IsStale);
+        Assert.Equal(1, line.Dropped);
+        line.Observe(T("!"));
+        Assert.EndsWith(text[^5..] + "!b", line.Text);
+        foreach (var length in new[] { 99, 100, 101, 200, 201 })
+        {
+            var end = Message.Clip.Of(1, new string('x', length - 1) + "\n");
+            Assert.Equal((length <= 100, Math.Min(length, 100)), (end.IsEndAll, end.End!.Length));
+        }
+        Assert.Equal(99, Message.Clip.Of(1, "\n" + string.Concat(Enumerable.Repeat("😀", 200)) + "x").End!.Length); // no half of one
+    }
+
+    [Fact]
+    public void Shortcuts_read_back_as_written()
+    {
+        foreach (var (key, label) in KeyCombo.Choices)
+        {
+            for (var i = 0; i < 16; i++)
+            {
+                var combo = new KeyCombo(key, (i & 1) != 0, (i & 2) != 0, (i & 4) != 0, (i & 8) != 0);
+                Assert.Equal(combo, KeyCombo.Parse(combo.Write()));
+                Assert.EndsWith(label, combo.ToString());
+                Assert.True(key.Length == 1 || combo.Pc is not null);
+            }
+        }
+        foreach (var nonsense in new[] { null, "", "Ctrl", "Ctrl+", "Hyper+a", "Ctrl+Shift", "é" })
+            Assert.Null(KeyCombo.Parse(nonsense));
+        foreach (var shortcut in Shortcut.Usual.Concat(Shortcut.Sets.SelectMany(s => s.Shortcuts)))
+        {
+            Assert.NotNull(KeyCombo.Parse(shortcut.Keys));
+            Assert.NotNull(MaterialIcons.Find(shortcut.Icon));
+        }
+        Assert.Equal("Ctrl + Shift + T", KeyCombo.Parse("Ctrl+Shift+t")!.ToString());
+        Assert.Contains("mail", MaterialIcons.Search("mail").First().Name);
+        Assert.Empty(MaterialIcons.Search("qqqq"));
+    }
+
+    [Theory]
+    [InlineData(null, DeckGroup.Volume, true, "Pad,Wheel,Volume|Buttons|Keyboard")]
+    [InlineData(null, DeckGroup.Volume, false, "Keyboard|Pad,Buttons|Wheel|Volume")]
+    [InlineData(null, DeckGroup.Shortcuts, true, "Pad,Wheel|Buttons|Shortcuts|Keyboard")]
+    [InlineData(null, DeckGroup.Shortcuts, false, "Keyboard,Shortcuts|Pad,Buttons|Wheel")]
+    public void What_came_later_has_a_place_to_go(string? from, DeckGroup group, bool isPortrait, string to)
+    {
+        Assert.Equal(to, Arrangement.With(from, group, isPortrait));
+        Assert.Equal(to, Arrangement.With(to, group, isPortrait));
+        Assert.Equal(to, Arrangement.Write(Arrangement.Read(to, isPortrait)));
+        Assert.True(new LayoutSide { Arrangement = to }.Shows(group));
+        Assert.False(new LayoutSide().Shows(group));
+    }
 }

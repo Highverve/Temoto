@@ -2,24 +2,22 @@ using Avalonia;
 
 namespace Temoto.Client.Deck;
 
-public enum Part { Card, Handle, Typed, ClearButton, Key, Pad, LeftButton, MiddleButton, RightButton, ScrollBar, SettingsButton, Status, SwapButton, ViewButton, ZoomBar, ProfilesButton, Apps, RemoveButton, AddButton, DoneButton, Dial, Clips, ClipsButton }
+public enum Part { Card, Handle, Typed, ClearButton, Key, Pad, LeftButton, MiddleButton, RightButton, ScrollBar, SettingsButton, Status, SwapButton, ViewButton, ZoomBar, ProfilesButton, Apps, RemoveButton, AddButton, DoneButton, Dial, Clips, ClipsButton, Shortcuts, VolumeBar, MuteButton, MicrophoneButton }
 
 /// <summary>Where one thing goes, upright, before the deck is turned. <paramref name="Id"/> is the same thing in every layout, so it can glide between them.</summary>
 public readonly record struct Placement(string Id, Part Part, Rect Bounds, DeckGroup? Group = null, KeyDef? Key = null, bool IsRound = false);
 
-/// <summary>What to lay out, apart from the space there is.</summary>
+/// <summary>What to lay out, apart from the space there is. With <paramref name="InRows"/> a radial keyboard keeps its size but has the rows in it, as for the numbers.</summary>
 public sealed record DeckOptions(string? Arrangement, double KeyboardShare, IReadOnlyList<IReadOnlyList<KeyDef>> Rows, bool Typed, bool View = false, Func<DeckGroup, bool>? Shows = null, bool Editing = false, bool Split = false,
-    IReadOnlyList<RadialHalf>? Radial = null, bool Clips = false);
+    IReadOnlyList<RadialHalf>? Radial = null, bool Clips = false, bool InRows = false, int ShortcutLines = 1);
 
 /// <summary>Works out where everything goes: each group a card, in the arrangement's lines.</summary>
 public static class DeckLayout
 {
     private const double Edge = 4, CardGap = 6, CardPadding = 4, KeyGap = 5, MouseGap = 6;
     private const double StripHeight = 44, EditHeight = 56, DoneWidth = 76, AddWidth = 64, RemoveSize = 34, CornerWidth = 64, ViewWidth = 48, StripButton = 44, ZoomHeight = 36;
-    private const double HandleHeight = 18, TypedHeight = 42, ClearWidth = 42, TypedColumnWidth = 200, LeastPadWidth = 120, LeastRadialWidth = 150, LeastRadialRow = 34, LeastCircles = 142;
-    /// <summary>From the typed bar's middle to the keyboard's, where the caret is.</summary>
-    public const double CaretOffset = (ClearWidth + KeyGap) / 2;
-    private const double TallestPortraitRow = 58, WheelThickness = 54;
+    private const double HandleHeight = 18, TypedHeight = 42, ClearWidth = 42, TypedColumnWidth = 230, LeastPadWidth = 120, LeastTypedWidth = 160, LeastRadialWidth = 150, LeastRadialRow = 34, LeastCircles = 142;
+    private const double TallestPortraitRow = 58, WheelThickness = 54, MuteLength = 46;
 
     public static List<Placement> Compute(Size size, Thickness insets, DeckOptions options)
     {
@@ -35,7 +33,7 @@ public static class DeckLayout
         if (options.Editing)
             PlaceEditing(places, strip, options);
         else
-            PlaceStrip(places, strip, options.Shows?.Invoke(DeckGroup.Keyboard) != false);
+            PlaceStrip(places, strip, Shows(options, DeckGroup.Keyboard) && !Shows(options, DeckGroup.Typed));
 
         var area = all.WithHeight(all.Height - stripHeight - Edge);
         var lines = Arrangement.Read(options.Arrangement, isPortrait, options.Split).ConvertAll(l => l.Where(g => Shows(options, g)).ToList());
@@ -100,11 +98,11 @@ public static class DeckLayout
             places.Add(new($"add.{absent[i]}", Part.AddButton, new Rect(room.X + i * (width + CardGap), room.Y, width, room.Height), absent[i]));
     }
 
-    private static void PlaceStrip(List<Placement> places, Rect strip, bool hasKeyboard)
+    private static void PlaceStrip(List<Placement> places, Rect strip, bool hasClipboard)
     {
-        if (hasKeyboard)
+        if (hasClipboard)
         {
-            // One more button, so each is a little narrower.
+            // Without the text bar, which has it otherwise. One more button, so each is a little narrower.
             const double corner = 56;
             places.Add(new("settings", Part.SettingsButton, strip.WithWidth(corner)));
             places.Add(new("profiles", Part.ProfilesButton, new Rect(strip.X + corner, strip.Y, StripButton, strip.Height)));
@@ -126,10 +124,11 @@ public static class DeckLayout
     /// <summary>What a card needs around its contents, from top to bottom.</summary>
     private static double Extra(DeckOptions options) => 2 * CardPadding + (options.Editing ? HandleHeight : 0);
 
-    private static double SmallWidth(DeckGroup group) => group == DeckGroup.Typed ? TypedColumnWidth : WheelThickness + 2 * CardPadding;
+    private static double SmallWidth(DeckGroup group, DeckOptions options) => group == DeckGroup.Typed ? TypedColumnWidth
+        : WheelThickness * (group == DeckGroup.Shortcuts ? options.ShortcutLines : 1) + 2 * CardPadding;
 
     private static double SmallHeight(DeckGroup group, Rect area, DeckOptions options) =>
-        Extra(options) + (group is DeckGroup.Wheel or DeckGroup.Apps ? WheelThickness : group == DeckGroup.Typed ? TypedHeight - 4 : Math.Clamp(area.Height * 0.1, 46, 72));
+        Extra(options) + (group is DeckGroup.Wheel or DeckGroup.Apps or DeckGroup.Volume ? WheelThickness : group == DeckGroup.Shortcuts ? WheelThickness * options.ShortcutLines : group == DeckGroup.Typed ? TypedHeight - 4 : Math.Clamp(area.Height * 0.1, 46, 72));
 
     // Portrait's rows. Only buttons or the wheel: as low as they can be. The keyboard's keys don't get too tall, and the pad has the rest.
     private static IEnumerable<double> Heights(List<List<DeckGroup>> rows, Rect area, DeckOptions options)
@@ -152,18 +151,19 @@ public static class DeckLayout
     // Landscape's columns. The wheel's comes out of the pad's share, as if still part of it.
     private static IEnumerable<double> Widths(List<List<DeckGroup>> columns, Rect area, DeckOptions options)
     {
-        static double Small(List<DeckGroup> column) => column.Max(SmallWidth);
+        double Small(List<DeckGroup> column) => column.Max(g => SmallWidth(g, options));
         if (options.Split && columns.Any(c => c.Contains(DeckGroup.KeyboardRight)))
         {
             // The halves are alike. The pad has the rest, or without one the typed text, unless it's over a half.
             var wide = columns.Find(c => c.Contains(DeckGroup.Pad)) ?? columns.Find(c => c.Contains(DeckGroup.Typed) && !c.Any(IsBig));
             var free = area.Width - (columns.Count - 1) * CardGap - columns.Where(c => c != wide && !c.Any(IsBig)).Sum(Small);
             var wanted = Math.Max((area.Width - 2 * CardGap) * options.KeyboardShare, options.Radial is null ? 0 : 2 * LeastRadialWidth);
-            var half = Math.Min(wanted, free - (wide is null ? 0 : LeastPadWidth)) / 2;
+            var least = wide is null ? 0 : !wide.Contains(DeckGroup.Typed) ? LeastPadWidth : wide.Contains(DeckGroup.Pad) ? LeastTypedWidth : TypedColumnWidth;
+            var half = Math.Min(wanted, free - least) / 2;
             return columns.Select(c => c == wide ? free - 2 * half : c.Any(IsBig) ? half : Small(c));
         }
         var room = area.Width - (columns.Count - 1) * CardGap - columns.Where(c => !c.Any(IsBig)).Sum(Small);
-        var wheel = columns.Any(c => c is [DeckGroup.Wheel]) ? SmallWidth(DeckGroup.Wheel) : 0;
+        var wheel = columns.Any(c => c is [DeckGroup.Wheel]) ? SmallWidth(DeckGroup.Wheel, options) : 0;
         var keyboard = !columns.Any(c => c.Contains(DeckGroup.Keyboard)) ? 0
             : columns.Any(c => c.Contains(DeckGroup.Pad)) ? (room + wheel) * options.KeyboardShare : room;
         return columns.Select(c => c.Contains(DeckGroup.Keyboard) ? keyboard : c.Contains(DeckGroup.Pad) ? room - keyboard : Small(c));
@@ -173,17 +173,20 @@ public static class DeckLayout
     private static void PlaceLine(List<Placement> places, List<DeckGroup> line, Rect area, bool isRow, DeckOptions options)
     {
         var room = (isRow ? area.Width : area.Height) - (line.Count - 1) * CardGap;
-        double Small(DeckGroup g) => isRow ? SmallWidth(g) : SmallHeight(g, area, options);
+        double Small(DeckGroup g) => isRow ? SmallWidth(g, options) : SmallHeight(g, area, options);
         var hasBig = line.Any(IsBig);
-        static double Share(DeckGroup g) => g switch { DeckGroup.Typed => 0, DeckGroup.Wheel => 2, _ => 3 };
+        static double Share(DeckGroup g) => g switch { DeckGroup.Typed => 0, DeckGroup.Wheel => 2, DeckGroup.Shortcuts => 4, _ => 3 };
         var shares = line.Sum(Share);
         // The typed text is never taller than its line.
         var shared = room - (line.Contains(DeckGroup.Typed) ? Small(DeckGroup.Typed) : 0);
+        // Each has its borders and handle first, and they share the rest.
+        var around = isRow ? 2 * CardPadding : Extra(options);
+        shared -= line.Count(g => g != DeckGroup.Typed) * around;
         var small = line.Where(g => !IsBig(g)).Sum(Small);
         var from = isRow ? area.X : area.Y;
         foreach (var group in line)
         {
-            var length = group == DeckGroup.Typed ? Small(group) : line.Count == 1 ? room : !hasBig ? shared * Share(group) / shares : IsBig(group) ? room - small : Small(group);
+            var length = group == DeckGroup.Typed ? Small(group) : line.Count == 1 ? room : !hasBig ? around + shared * Share(group) / shares : IsBig(group) ? room - small : Small(group);
             Place(places, group, isRow ? new Rect(from, area.Y, length, area.Height) : new Rect(area.X, from, area.Width, length), options);
             from += length + CardGap;
         }
@@ -203,7 +206,8 @@ public static class DeckLayout
 
     private static void PlaceTyped(List<Placement> places, Rect bar, DeckGroup group = DeckGroup.Keyboard)
     {
-        places.Add(new("typed", Part.Typed, bar.WithWidth(bar.Width - ClearWidth - KeyGap), group));
+        places.Add(new("clipboard", Part.ClipsButton, bar.WithWidth(ClearWidth), group));
+        places.Add(new("typed", Part.Typed, bar.Deflate(new Thickness(ClearWidth + KeyGap, 0)), group));
         places.Add(new("clear", Part.ClearButton, new Rect(bar.Right - ClearWidth, bar.Y, ClearWidth, bar.Height), group));
     }
 
@@ -221,7 +225,7 @@ public static class DeckLayout
                 var split = options.Rows.Select(KeyboardLayers.Split).ToList();
                 if (options.Clips && !isRight)
                     places.Add(new("clips", Part.Clips, inside, group));
-                else if (options.Radial is { } round)
+                else if (options is { InRows: false, Radial: { } round })
                     PlaceRadial(places, inside, round[isRight ? 1 : 0], isRight ? 1 : 0, group);
                 else if (isRight)
                     PlaceKeys(places, inside, [.. split.Select(h => h.Right)], [.. split.Select(h => h.Left.Count)], group);
@@ -238,7 +242,7 @@ public static class DeckLayout
                 {
                     places.Add(new("clips", Part.Clips, inside, group));
                 }
-                else if (options.Radial is { } halves)
+                else if (options is { InRows: false, Radial: { } halves })
                 {
                     PlaceRadial(places, inside.WithWidth(inside.Width / 2), halves[0], 0);
                     PlaceRadial(places, new Rect(inside.Center.X, inside.Y, inside.Width / 2, inside.Height), halves[1], 1);
@@ -261,6 +265,12 @@ public static class DeckLayout
                 break;
             case DeckGroup.Apps:
                 places.Add(new("apps", Part.Apps, inside, group));
+                break;
+            case DeckGroup.Shortcuts:
+                places.Add(new("shortcuts", Part.Shortcuts, inside, group));
+                break;
+            case DeckGroup.Volume:
+                PlaceVolume(places, inside);
                 break;
             case DeckGroup.Buttons:
                 PlaceButtons(places, inside);
@@ -328,6 +338,19 @@ public static class DeckLayout
         }
 
         static Rect Around(Point at, double size) => new(at.X - size / 2, at.Y - size / 2, size, size);
+    }
+
+    // The quiet end is by the button to mute it: the left, or if it's upright the bottom. The microphone's is apart from that.
+    private static void PlaceVolume(List<Placement> places, Rect area)
+    {
+        var isTall = area.Height > area.Width;
+        var button = Math.Min(MuteLength, ((isTall ? area.Height : area.Width) - 2 * MouseGap) / 4);
+        var (mute, bar, microphone) = isTall
+            ? (new Rect(area.X, area.Bottom - 2 * button - MouseGap, area.Width, button), area.WithHeight(area.Height - 2 * (button + MouseGap)), new Rect(area.X, area.Bottom - button, area.Width, button))
+            : (area.WithWidth(button), area.Deflate(new Thickness(button + MouseGap, 0)), new Rect(area.Right - button, area.Y, button, area.Height));
+        places.Add(new("mute", Part.MuteButton, mute, DeckGroup.Volume));
+        places.Add(new("volume", Part.VolumeBar, bar, DeckGroup.Volume));
+        places.Add(new("microphone", Part.MicrophoneButton, microphone, DeckGroup.Volume));
     }
 
     // Left to right, or in a tall card top to bottom.

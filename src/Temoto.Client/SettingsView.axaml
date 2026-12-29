@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:c="using:Temoto.Client"
+             xmlns:d="using:Temoto.Client.Deck"
              x:Class="Temoto.Client.SettingsView" x:DataType="c:MainViewModel">
   <!-- Nothing here may open a popup (ComboBox, flyout, tooltip), which wouldn't turn with the page. Typing has a page of its own, for which the window turns. -->
   <UserControl.Styles>
@@ -45,6 +46,19 @@
       <Setter Property="VerticalAlignment" Value="Stretch" />
       <Setter Property="HorizontalContentAlignment" Value="Left" />
       <Setter Property="Padding" Value="4,8" />
+    </Style>
+    <Style Selector="ToggleButton">
+      <Setter Property="MinHeight" Value="44" />
+      <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="Width" Value="52" />
+      <Setter Property="Height" Value="52" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0,0,6,6" />
     </Style>
     <Style Selector="Border.profile">
       <Setter Property="BorderThickness" Value="2" />
@@ -105,7 +119,7 @@
             <TextBlock Classes="note" Text="{Binding EntryNote}" IsVisible="{Binding EntryNote, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
             <Grid ColumnDefinitions="*,8,Auto,8,Auto">
               <TextBox x:Name="EntryBox" Text="{Binding EntryText}" MaxLength="{Binding EntryLongest}" FontSize="18" MinHeight="48" VerticalContentAlignment="Center"
-                       CornerRadius="8" KeyDown="OnEntryKey" />
+                       CornerRadius="8" KeyDown="OnEntryKey" AcceptsReturn="{Binding IsEntryLong}" TextWrapping="Wrap" MaxHeight="150" />
               <Button Grid.Column="2" Content="Cancel" Command="{Binding CancelEntryCommand}" />
               <Button Grid.Column="4" Classes="accent" Content="{Binding EntryButton}" Command="{Binding SaveEntryCommand}" />
             </Grid>
@@ -272,6 +286,10 @@
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding SideNumberRow}" />
             </Grid>
             </StackPanel>
+            <StackPanel Spacing="8" IsVisible="{Binding SideShowsShortcuts}">
+              <TextBlock Text="Rows of shortcuts, or columns if they're upright" TextWrapping="Wrap" />
+              <ListBox ItemsSource="{Binding ShortcutLines}" SelectedIndex="{Binding SideShortcutLines}" />
+            </StackPanel>
             <Button Content="{Binding EditedSide, Converter={x:Static c:Converters.ResetSide}}" Command="{Binding ResetLayoutCommand}" />
             <TextBlock Classes="section" Text="For every profile" />
             <TextBlock Text="Orientation" />
@@ -280,6 +298,101 @@
               <TextBlock Text="Keep the screen on" />
               <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.KeepScreenOn}" />
             </Grid>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Shortcuts}}">
+            <TextBlock Classes="note" Text="{Binding ShortcutsNote}" />
+            <ItemsControl x:Name="ShortcutList" ItemsSource="{Binding Shortcuts}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="c:ShortcutRow">
+                  <Border Classes="card" Padding="0" Margin="0,0,0,6">
+                    <Grid ColumnDefinitions="Auto,*">
+                      <Border Tag="grip" Background="Transparent" Width="48" MinHeight="52">
+                        <Path Data="M4 7h16v2H4z M4 11h16v2H4z M4 15h16v2H4z" Fill="{DynamicResource DeckMuted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                      </Border>
+                      <Button Grid.Column="1" Classes="plain" HorizontalContentAlignment="Stretch" Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).OpenShortcutCommand}" CommandParameter="{Binding}">
+                        <Grid ColumnDefinitions="36,*,Auto">
+                          <Viewbox Width="24" Height="24" HorizontalAlignment="Left"><Canvas Width="24" Height="24"><Path Data="{Binding Icon}" Fill="{DynamicResource DeckAccent}" /></Canvas></Viewbox>
+                          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Classes="note" Text="{Binding Detail}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                          </StackPanel>
+                          <Path Grid.Column="2" Data="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z" Fill="{DynamicResource DeckMuted}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                        </Grid>
+                      </Button>
+                    </Grid>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Classes="accent" Content="New shortcut" HorizontalAlignment="Stretch" Command="{Binding AddShortcutCommand}" />
+            <TextBlock Text="Add ready-made ones" Margin="0,8,0,0" />
+            <ItemsControl ItemsSource="{Binding ShortcutSets}">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="x:String">
+                  <Button Content="{Binding}" Margin="0,0,8,8" Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).AddShortcutsCommand}" CommandParameter="{Binding}" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Shortcut}}">
+            <Grid ColumnDefinitions="Auto,12,*,8,Auto">
+              <Button Width="64" Height="64" Padding="0" Command="{Binding ChooseIconCommand}">
+                <Panel>
+                  <Viewbox Width="34" Height="34"><Canvas Width="24" Height="24"><Path Data="{Binding ShortcutShape}" Fill="{DynamicResource DeckAccent}" /></Canvas></Viewbox>
+                  <TextBlock Text="Icon" IsVisible="{Binding ShortcutShape, Converter={x:Static ObjectConverters.IsNull}}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Panel>
+              </Button>
+              <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <TextBlock Text="{Binding ShortcutName}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock Classes="note" Text="{Binding ShortcutDetail}" MaxLines="2" TextTrimming="CharacterEllipsis" />
+              </StackPanel>
+              <Button Grid.Column="4" Content="Rename" Command="{Binding RenameShortcutCommand}" />
+            </Grid>
+            <TextBlock Classes="note" Text="Tap the icon to choose another." />
+            <ListBox ItemsSource="{Binding ShortcutKinds}" SelectedIndex="{Binding ShortcutKind}" Margin="0,8,0,0" />
+            <StackPanel Spacing="8" IsVisible="{Binding ShortcutPresses}">
+              <Grid ColumnDefinitions="*,8,*,8,*,8,*" Margin="0,0,0,4">
+                <ToggleButton Content="Ctrl" IsChecked="{Binding WithCtrl}" />
+                <ToggleButton Grid.Column="2" Content="Alt" IsChecked="{Binding WithAlt}" />
+                <ToggleButton Grid.Column="4" Content="Shift" IsChecked="{Binding WithShift}" />
+                <ToggleButton Grid.Column="6" Content="Win" IsChecked="{Binding WithWin}" />
+              </Grid>
+              <ListBox ItemsSource="{Binding KeyOptions}" SelectedItem="{Binding ShortcutKey}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate x:DataType="c:KeyOption"><TextBlock Text="{Binding Label}" MinWidth="14" TextAlignment="Center" /></DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+              <TextBlock Classes="note" Text="Windows keeps a few for itself: Ctrl + Alt + Delete and Win + L can't be sent." />
+            </StackPanel>
+            <StackPanel Spacing="8" IsVisible="{Binding !ShortcutPresses}">
+              <Border Classes="card"><TextBlock Text="{Binding ShortcutText}" TextWrapping="Wrap" MaxLines="12" TextTrimming="CharacterEllipsis" /></Border>
+              <Button Classes="accent" Content="Edit the text" Command="{Binding EditShortcutTextCommand}" />
+              <TextBlock Classes="note" Text="Not the place for a password: it's kept on this phone as plain text." />
+            </StackPanel>
+            <Button Content="{Binding DeleteShortcutText}" Margin="0,12,0,0" Command="{Binding DeleteShortcutCommand}" />
+          </StackPanel>
+
+          <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.ShortcutIcon}}">
+            <WrapPanel>
+              <Button Classes="accent" Content="Search" Margin="0,0,8,8" Command="{Binding SearchIconsCommand}" />
+              <Button Content="Show all" Margin="0,0,8,8" Command="{Binding ClearIconSearchCommand}" IsVisible="{Binding IconSearch, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+              <Button Content="No icon" Margin="0,0,8,8" Command="{Binding UseIconCommand}" CommandParameter="{x:Null}" />
+            </WrapPanel>
+            <TextBlock Classes="note" Text="{Binding IconsNote}" />
+            <ItemsControl ItemsSource="{Binding Icons}">
+              <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="d:MaterialIcon">
+                  <Button Classes="icon" Command="{Binding $parent[ItemsControl].((c:MainViewModel)DataContext).UseIconCommand}" CommandParameter="{Binding}">
+                    <Canvas Width="24" Height="24"><Path Data="{Binding Shape}" Fill="{DynamicResource DeckAccent}" /></Canvas>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="Show more" HorizontalAlignment="Stretch" Command="{Binding ShowMoreIconsCommand}" IsVisible="{Binding HasMoreIcons}" />
           </StackPanel>
 
           <StackPanel Spacing="8" IsVisible="{Binding Page, Converter={x:Static c:Converters.IsPage}, ConverterParameter={x:Static c:SettingsPage.Keyboard}}">

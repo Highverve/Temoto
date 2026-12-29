@@ -15,7 +15,10 @@ public sealed class TypedLine
     private readonly HashSet<PcKey> _held = [];
     private bool _isStale;
     /// <summary>What was last cut or copied, if that was all from here and nothing since can have put something else on the PC's clipboard.</summary>
-    private string? _clip;
+    private Pasted? _clip;
+
+    /// <summary>A text that's pasted, or only how it ends.</summary>
+    private sealed record Pasted(string Text, bool IsAll);
 
     /// <summary>The caret on the PC may be anywhere: this is only what was typed before that.</summary>
     public bool IsStale => _isStale && Text.Length > 0;
@@ -44,10 +47,10 @@ public sealed class TypedLine
                 if (_held.Contains(PcKey.Win))
                     _clip = null; // Win+V or Win+Shift+S, say
                 if (Ctrl && t.Value is "c" or "C" or "x" or "X")
-                    _clip = Selected > 0 && Beyond == 0 ? Text.Substring(Caret - Selected, Selected) : null;
+                    _clip = Selected > 0 && Beyond == 0 ? new(Text.Substring(Caret - Selected, Selected), true) : null;
                 if (_clip is not null && _held.Count == 1 && Ctrl && t.Value is "v" or "V")
                 {
-                    Insert(_clip!);
+                    Insert(_clip);
                     return true;
                 }
                 if (HasSelection && Ctrl && t.Value is "x" or "X")
@@ -95,18 +98,25 @@ public sealed class TypedLine
             return 0;
         var first = Caret == 0 ? 0 : Text.LastIndexOf(Tab, Caret - 1) + 1;
         var last = Text.IndexOf(Tab, Caret);
-        return Math.Clamp(place, first, last < 0 ? Text.Length : last) - Caret;
+        place = Math.Clamp(place, first, last < 0 ? Text.Length : last);
+        var steps = 0;
+        for (var at = Caret; at < place; at = After(at))
+            steps++;
+        for (var at = Caret; at > place; at = Before(at))
+            steps--;
+        return steps;
     }
 
     public void Clear() => (Text, Caret, LastKey, _isStale, Selected, Beyond) = ("", 0, null, false, 0, 0);
 
     /// <summary>Something from the PC's clipboard history was pasted; null if only the PC knows what.</summary>
-    public void Paste(string? text)
+    /// <param name="isAll">Otherwise it's only how it ends, which is as much as there's room for here.</param>
+    public void Paste(string? text, bool isAll = true)
     {
-        _clip = text;
-        if (text is not null)
+        _clip = text is null ? null : new(text.Replace('\n', Enter).Replace('\t', Tab), isAll);
+        if (_clip is not null)
         {
-            Insert(text);
+            Insert(_clip);
             return;
         }
         Select(0, 0);
@@ -159,17 +169,17 @@ public sealed class TypedLine
                 Insert(Tab.ToString());
                 return;
             case PcKey.Backspace when !_isStale && !_held.Contains(PcKey.Alt):
-                Remove(Ctrl ? WordLeft() : Math.Max(0, Caret - 1), Caret);
+                Remove(Ctrl ? WordLeft() : Before(Caret), Caret);
                 return;
             case PcKey.Delete when !_isStale && isPlain:
-                Remove(Caret, Ctrl ? WordRight() : Math.Min(Text.Length, Caret + 1));
+                Remove(Caret, Ctrl ? WordRight() : After(Caret));
                 return;
             case PcKey.Left when !_isStale && isPlain:
-                Caret = Ctrl ? WordLeft() : Math.Max(0, Caret - 1);
+                Caret = Ctrl ? WordLeft() : Before(Caret);
                 LastKey = null;
                 return;
             case PcKey.Right when !_isStale && isPlain:
-                Caret = Ctrl ? WordRight() : Math.Min(Text.Length, Caret + 1);
+                Caret = Ctrl ? WordRight() : After(Caret);
                 LastKey = null;
                 return;
         }
@@ -182,14 +192,19 @@ public sealed class TypedLine
             PcKey.VolumeUp => "Vol +",
             PcKey.VolumeDown => "Vol −",
             PcKey.PlayPause => "Play",
+            PcKey.NextTrack => "Next",
+            PcKey.PreviousTrack => "Previous",
             PcKey.Left => "←",
             PcKey.Right => "→",
             PcKey.Up => "↑",
             PcKey.Down => "↓",
             _ => key.ToString(),
         });
-        _isStale |= key is not (PcKey.VolumeUp or PcKey.VolumeDown or PcKey.Mute or PcKey.PlayPause or PcKey.PrintScreen);
+        _isStale |= !IsElsewhere(key);
     }
+
+    /// <summary>It does nothing to where the caret is.</summary>
+    private static bool IsElsewhere(PcKey key) => key is PcKey.VolumeUp or PcKey.VolumeDown or PcKey.Mute or PcKey.PlayPause or PcKey.NextTrack or PcKey.PreviousTrack or PcKey.PrintScreen;
 
     /// <summary>What a key does to a selection; true if that's all it does.</summary>
     private bool PressOnSelection(PcKey key, bool isPlain)
@@ -213,7 +228,7 @@ public sealed class TypedLine
                 Select(0, 0);
                 LastKey = null;
                 return true;
-            case PcKey.VolumeUp or PcKey.VolumeDown or PcKey.Mute or PcKey.PlayPause or PcKey.PrintScreen:
+            case var _ when IsElsewhere(key):
                 return false;
             default:
                 Select(0, 0);
@@ -228,6 +243,19 @@ public sealed class TypedLine
         Remove(from, Caret);
     }
 
+    private void Insert(Pasted pasted)
+    {
+        if (!pasted.IsAll && !_isStale)
+        {
+            // What was before it is now further back than is known here.
+            if (HasSelection)
+                RemoveSelected();
+            Dropped += Caret;
+            (Text, Caret) = (Text[Caret..], 0);
+        }
+        Insert(pasted.Text);
+    }
+
     private void Insert(string text)
     {
         if (_isStale)
@@ -240,10 +268,17 @@ public sealed class TypedLine
         if (Text.Length <= Longest)
             return;
         var cut = Math.Min(Text.Length - Longest, Caret);
+        if (IsInside(cut) && cut < Caret)
+            cut++;
         Text = Text[cut..];
         Caret -= cut;
         Dropped += cut;
     }
+
+    // One step is over all of an emoji, which is two characters here.
+    private int Before(int place) => Math.Max(0, place - (IsInside(place - 1) ? 2 : 1));
+    private int After(int place) => Math.Min(Text.Length, place + (IsInside(place + 1) ? 2 : 1));
+    private bool IsInside(int place) => place > 0 && place < Text.Length && char.IsSurrogatePair(Text[place - 1], Text[place]);
 
     private void Remove(int from, int to)
     {

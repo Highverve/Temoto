@@ -15,8 +15,11 @@
 - **Layout:** the buttons and wheel also fit beside the keyboard or pad in portrait, and above or below them in landscape. Each way up is remembered separately.
 - **Split keyboard:** Settings > Layout > Landscape has a switch to put half the keys under each thumb, with the pad and everything else between. Each half and the text bar can be moved by itself, and this arrangement is kept apart from the one for a whole keyboard. The size slider sets how wide the halves are.
 - **Radial keyboard:** Settings > Layout has a switch, for each way up, to put the letters in two circles for each thumb. The twelve commonest are in the inner ones, with Space in the middle. Slide to a neighbour before letting go to correct a miss; holding still gives the corner symbol and accents. In landscape it can be split as well.
-- **Clipboard history:** the clipboard button shows what was copied on the PC lately, as on Win+V, in place of the keyboard (or its left half, if split). Tap something to paste it on the PC. Hold a text to copy it to the phone. Windows' history has to be on: press Win+V there once. It leaves out what a program marks as private, as most password managers do, but a password copied from anywhere else shows. It is sent only while it's open. To rule it out, turn off "Let paired phones see and paste the clipboard history (Win+V)" on the PC.
-- **Typed text:** the bar above the keys shows what you typed and the last shortcut; it is never saved. Tap in it, or slide along it, to move the caret on the PC. The bin clears it, with a second tap to confirm.
+- **Shortcuts:** buttons that press keys, such as Ctrl+Shift+T, or type a saved text, once added to a layout. Tap to run one, slide to see more, and hold one to change it. Settings > Shortcuts makes, orders and deletes them, and has ready-made sets to add. Each can have one of about 2,100 icons. They belong to the profile. Texts are kept on the phone unencrypted, so they're no place for a password.
+- **Volume:** the PC's own volume, once added to a layout, with buttons to mute its sound and its microphone. Slide anywhere on it: it goes by how far your finger does, not to where it is, so a stray touch can't make it loud. It is sent only while it's showing.
+- **Number pad:** ?123, then the key with the dots. ABC goes back. On a split keyboard the digits are under the right thumb.
+- **Clipboard history:** the clipboard button, left of the typed text (or at the bottom without that), shows what was copied on the PC lately, as on Win+V, in place of the keyboard (or its left half, if split). Tap something to paste it on the PC. Hold a text to copy it to the phone. Windows' history has to be on: press Win+V there once. It leaves out what a program marks as private, as most password managers do, but a password copied from anywhere else shows. It is sent only while it's open. To rule it out, turn off "Let paired phones see and paste the clipboard history (Win+V)" on the PC.
+- **Typed text:** the bar above the keys shows what you typed and the last shortcut; it is never saved. Of a long paste it shows the last 100 characters. Tap in it, or slide along it, to move the caret on the PC. The bin clears it, with a second tap to confirm.
 - **Look:** the theme sets the colors, and any animated background takes them on. The transparency slider sets how much of it shows through the keys and buttons.
 - **Settings > About** shows the last crash, if any, and why Android last ended the app, with where a native crash was. Copy puts all of it on the phone's clipboard.
 - **Fn** has F1 to F12, Home, End, Page Up and Down, Delete and the media keys.
@@ -28,7 +31,7 @@ Windows doesn't let the phone control windows running as administrator unless Te
 | Project | What it is |
 | --- | --- |
 | `src/Temoto.Protocol` | Messages, pairing code, certificates and discovery, shared by both sides |
-| `src/Temoto.Host` | The PC app: server, pairing question, `SendInput`, pictures of the screen, the open apps, the clipboard history |
+| `src/Temoto.Host` | The PC app: server, pairing question, `SendInput`, pictures of the screen, the open apps, the clipboard history, the volume |
 | `src/Temoto.Client` | The phone app's UI and connection, without anything Android |
 | `src/Temoto.Android` | The Android shell: tilt sensor, full screen, haptics |
 | `src/Temoto.Desktop` | The phone app in a window, to work on it. F8 turns it |

@@ -33,6 +33,7 @@ public sealed class App : Application
             _link.Pointed += view.ShowPointer;
             _link.AppsChanged += view.ShowApps;
             _link.ClipsChanged += view.ShowClips;
+            _link.SoundChanged += view.ShowSound;
             switch (ApplicationLifetime)
             {
                 case IClassicDesktopStyleApplicationLifetime desktop:

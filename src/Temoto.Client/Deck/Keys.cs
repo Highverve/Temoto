@@ -3,7 +3,7 @@ using Temoto.Protocol;
 namespace Temoto.Client.Deck;
 
 public enum KeyKind { Character, Space, Pc, Modifier, Layer }
-public enum Layer { Letters, Symbols, MoreSymbols, Function }
+public enum Layer { Letters, Symbols, MoreSymbols, Function, Numbers }
 
 /// <summary>A key: how wide (in tenths of a row), what it shows and what it does.</summary>
 public sealed record KeyDef(KeyKind Kind, string Label, double Width = 1)
@@ -31,7 +31,7 @@ public static class KeyboardLayers
         ['s'] = "ßš", ['c'] = "çč", ['n'] = "ñń", ['z'] = "žź",
     };
 
-    public static IReadOnlyList<IReadOnlyList<KeyDef>> Rows(Layer layer, bool numberRow)
+    public static IReadOnlyList<IReadOnlyList<KeyDef>> Rows(Layer layer, bool numberRow, bool isSplit = false)
     {
         List<IReadOnlyList<KeyDef>> rows =
         [
@@ -49,6 +49,7 @@ public static class KeyboardLayers
             Layer.Letters => Letters(),
             Layer.Symbols => Symbols(),
             Layer.MoreSymbols => MoreSymbols(),
+            Layer.Numbers => isSplit ? SplitNumbers() : Numbers(),
             _ => Function(),
         });
         return rows;
@@ -60,8 +61,9 @@ public static class KeyboardLayers
         var space = row.ToList().FindIndex(k => k.Kind == KeyKind.Space);
         if (space >= 0)
         {
-            var half = row[space] with { Width = row[space].Width / 2 };
-            return ([.. row.Take(space), half], [half, .. row.Skip(space + 1)]);
+            // It fills up each half, whatever else that has.
+            KeyDef Fill(IEnumerable<KeyDef> others) => row[space] with { Width = 5 - others.Sum(k => k.Width) };
+            return ([.. row.Take(space), Fill(row.Take(space))], [Fill(row.Skip(space + 1)), .. row.Skip(space + 1)]);
         }
         var left = row.Take((row.Count + 1) / 2).ToList();
         var right = row.Skip(left.Count).ToList();
@@ -91,7 +93,7 @@ public static class KeyboardLayers
         KeyDef[] Find(string characters) => [.. characters.Select(c => known.GetValueOrDefault(c.ToString()) ?? new KeyDef(KeyKind.Character, c.ToString()))];
         var keys = rows.Skip(tops.Count).SelectMany(r => r).ToList();
         KeyDef[] below = layer == Layer.Function ? [To("?123", Layer.Symbols), Modifier("", PcKey.Shift, icon: Icon.Shift)]
-            : [rows[^1][0], rows[^2][0]];
+            : layer == Layer.Symbols ? [rows[^1][0], rows[^2][0], ToNumbers()] : [rows[^1][0], rows[^2][0]];
         return
         [
             .. Enumerable.Range(0, 2).Select(i => new RadialHalf(
@@ -115,7 +117,25 @@ public static class KeyboardLayers
         Characters("1234567890"),
         Characters("@#$_&-+()/"),
         [To("=\\<", Layer.MoreSymbols), .. Characters("*\"':;!?"), Backspace()],
-        Bottom(To("ABC", Layer.Letters), ",", "."),
+        [To("ABC", Layer.Letters), .. Characters(","), ToNumbers(), new(KeyKind.Space, "", 4), .. Characters("."), Pc("", PcKey.Enter, Icon.Enter, 1.5)],
+    ];
+
+    // In a PC keyboard's order, which is a calculator's too, with the digits the widest.
+    private static IEnumerable<IReadOnlyList<KeyDef>> Numbers() =>
+    [
+        [.. Wide("%", 1.25), .. Wide("789", 2), .. Wide("/", 1.25), Pc("", PcKey.Backspace, Icon.Backspace, 1.5)],
+        [.. Wide("(", 1.25), .. Wide("456", 2), .. Wide("*", 1.25), .. Wide("-", 1.5)],
+        [.. Wide(")", 1.25), .. Wide("123", 2), .. Wide("=", 1.25), .. Wide("+", 1.5)],
+        [To("ABC", Layer.Letters, 1.25), .. Wide(",0.", 2), Pc("", PcKey.Enter, Icon.Enter, 2.75)],
+    ];
+
+    // The digits are the right thumb's, and each row is as many keys in both halves.
+    private static IEnumerable<IReadOnlyList<KeyDef>> SplitNumbers() =>
+    [
+        [.. Wide("+-*/", 1.25), .. Wide("789", 1.25), Pc("", PcKey.Backspace, Icon.Backspace, 1.25)],
+        [.. Wide("()%=", 1.25), .. Wide("456,", 1.25)],
+        [.. Wide("$€:#", 1.25), .. Wide("123.", 1.25)],
+        [To("ABC", Layer.Letters, 2.5), Pc("Tab", PcKey.Tab, width: 2.5), .. Wide("0", 2.5), Pc("", PcKey.Enter, Icon.Enter, 2.5)],
     ];
 
     private static IEnumerable<IReadOnlyList<KeyDef>> MoreSymbols() =>
@@ -150,5 +170,7 @@ public static class KeyboardLayers
     private static KeyDef Pc(string label, PcKey key, Icon icon = Icon.None, double width = 1) => new(KeyKind.Pc, label, width) { Pc = key, Icon = icon };
     private static KeyDef Modifier(string label, PcKey key, double width = 1, Icon icon = Icon.None) => new(KeyKind.Modifier, label, width) { Pc = key, Icon = icon };
     private static KeyDef To(string label, Layer layer, double width = 1.5) => new(KeyKind.Layer, label, width) { Target = layer };
+    private static KeyDef ToNumbers() => To("", Layer.Numbers, 1) with { Icon = Icon.Numbers };
+    private static IEnumerable<KeyDef> Wide(string characters, double width) => Characters(characters).Select(k => k with { Width = width });
     private static KeyDef Backspace() => Pc("", PcKey.Backspace, Icon.Backspace, 1.5);
 }

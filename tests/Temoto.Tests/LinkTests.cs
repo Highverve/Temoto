@@ -21,7 +21,7 @@ public sealed class LinkTests : IDisposable
     public LinkTests()
     {
         _hostSettings = new HostSettings(_folder.Path);
-        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips());
+        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips(), () => new FakeSound());
         _server.Start(0, null);
         _link = new PcLink(Identity.Load(Identity.CreatePfx("phone")), _settings, "Phone", action => { lock (this) action(); });
     }
@@ -165,12 +165,15 @@ public sealed class LinkTests : IDisposable
         foreach (var viewing in Enum.GetValues<Viewing>())
         foreach (var hasApps in new[] { true, false })
         foreach (var hasClips in new[] { true, false })
+        foreach (var hasSound in new[] { true, false })
         {
-            var welcome = new Message.Welcome(1, true, "PC", viewing, hasApps, hasClips);
+            var welcome = new Message.Welcome(1, true, "PC", viewing, hasApps, hasClips, hasSound);
             Assert.Equal(welcome, Message.Decode(welcome.Encode().AsSpan(2)));
-            var paired = new Message.PairResult(true, viewing, hasApps, hasClips);
+            var paired = new Message.PairResult(true, viewing, hasApps, hasClips, hasSound);
             Assert.Equal(paired, Message.Decode(paired.Encode().AsSpan(2)));
         }
+        foreach (var sound in new[] { new Message.Sound(0, true, Microphone.None), new(100, false, Microphone.Muted), new(null, false, Microphone.On) })
+            Assert.Equal(sound, Message.Decode(sound.Encode().AsSpan(2)));
         Assert.Equal(new Message.PairResult(false), Message.Decode(new Message.PairResult(false, Viewing.Pointed, true, true).Encode().AsSpan(2)));
         var windows = Enumerable.Range(0, Message.Apps.MostWindows / Message.Apps.Most).Select(i => new Message.AppWindow((uint)i, new string('漢', 80))).ToList();
         var most = new Message.Apps(7, [.. Enumerable.Range(0, Message.Apps.Most).Select(i => new Message.App((ushort)i, new string('漢', 80), 1, windows))]);
@@ -191,12 +194,15 @@ public sealed class LinkTests : IDisposable
         Assert.Empty(news);
         Assert.Empty(FakeClips.Used);
 
-        _link.Send(new Message.WatchClips(true));
+        _link.Send(new Message.WatchClips(true, WithEnds: true));
         await Until(() => All<Message.ClipPicture>().Length == 1, "the picture");
         Assert.Equal(FakeClips.Now, Assert.Single(All<Message.Clips>()));
         Assert.Equal([2, 9], All<Message.ClipPicture>()[0].Image);
         await Task.Delay(900);
         Assert.Single(All<Message.Clips>()); // once
+        Assert.EndsWith(All<Message.Clips>()[0].Items[2].End!, FakeClips.Long);
+        _link.Send(new Message.WatchClips(true)); // as an earlier phone does, which can't read them
+        await Until(() => All<Message.Clips>()[^1].Items.All(c => c is { End: null, IsEndAll: false }), "none of the ends");
 
         _link.Send(new Message.ReadClip(3));
         await Until(() => All<Message.ClipText>().Any(t => t.Part == ClipPart.Last), "the text");
@@ -238,8 +244,10 @@ public sealed class LinkTests : IDisposable
         Assert.Equal(part, Message.Decode(part.Encode().AsSpan(2)));
         Assert.ThrowsAny<InvalidDataException>(() => Message.Decode([42, 0, 3, 1]));
         Assert.Equal(new Message.Clip(1, false, "a b", true), Message.Clip.Of(1, "a b"));
-        Assert.Equal(new Message.Clip(1, false, "a b ", false), Message.Clip.Of(1, "\r\n a\t\n  b\n"));
-        Assert.Equal(new Message.Clip(1, false, new string('x', 199), false), Message.Clip.Of(1, new string('x', 199) + "😀"));
+        Assert.Equal(new Message.Clip(1, false, "a b ", false), WithoutEnd(Message.Clip.Of(1, "\r\n a\t\n  b\n")));
+        Assert.Equal(("\n a\t\n  b\n", true), (Message.Clip.Of(1, "\r\n a\t\n  b\n").End, Message.Clip.Of(1, "\r\n a\t\n  b\n").IsEndAll));
+        Assert.Equal(new Message.Clip(1, false, new string('x', 199), false), WithoutEnd(Message.Clip.Of(1, new string('x', 199) + "😀")));
+        static Message.Clip WithoutEnd(Message.Clip clip) => clip with { End = null, IsEndAll = false };
     }
 
     [Fact]
@@ -329,10 +337,36 @@ public sealed class LinkTests : IDisposable
         await PairAsync();
         _link.Pause();
         using var folder = new TempFolder();
-        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips());
+        using var impostor = new HostServer(Identity.Load(Identity.CreatePfx("impostor")), new HostSettings(folder.Path), new FakeInjector(), "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips(), () => new FakeSound());
         impostor.Start(0, null);
         _link.Connect(_settings.KnownPcs[0] with { Port = impostor.Port });
         await UntilState(LinkState.Retrying);
         Assert.Null(_link.Status.Digits);
+    }
+
+    [Fact]
+    public async Task Tells_the_volume_while_asked_and_changes_it()
+    {
+        var news = new List<Message.Sound>();
+        _link.SoundChanged += m => { lock (news) news.Add(m); };
+        Message.Sound? Last() { lock (news) return news.LastOrDefault(); }
+        FakeSound.Now = new(40, false, Microphone.On);
+        await PairAsync();
+        Assert.True(_link.Status.HasSound);
+        await Task.Delay(300);
+        Assert.Null(Last());
+        _link.Send(new Message.WatchSound(true));
+        await Until(() => Last() == new Message.Sound(40, false, Microphone.On), "the volume");
+        _link.Send(new Message.SetVolume(55));
+        _link.Send(new Message.SetVolume(60));
+        _link.Send(new Message.SetMuted(true, true));
+        await Until(() => Last() == new Message.Sound(60, false, Microphone.Muted), "the change");
+        FakeSound.Now = FakeSound.Now with { Muted = true }; // on the PC itself
+        await Until(() => Last()!.Muted, "news of it");
+        _link.Send(new Message.WatchSound(false));
+        await Task.Delay(100);
+        FakeSound.Now = new(1, false, Microphone.On);
+        await Task.Delay(500);
+        Assert.Equal<byte?>(60, Last()!.Percent);
     }
 }

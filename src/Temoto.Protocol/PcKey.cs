@@ -27,6 +27,9 @@ public enum PcKey : byte
     Mute = 0xAD,
     VolumeDown = 0xAE,
     VolumeUp = 0xAF,
+    /// <summary>These two came with <see cref="Message.Welcome.HasSound"/>; an earlier PC hangs up on them.</summary>
+    NextTrack = 0xB0,
+    PreviousTrack = 0xB1,
     PlayPause = 0xB3,
 }
 

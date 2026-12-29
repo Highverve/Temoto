@@ -113,7 +113,7 @@ public sealed partial class DeckControl
         if (!isWanted)
             _clips = null; // no longer than it's looked at
         if (_status.IsConnected)
-            _send(new Message.WatchClips(isWanted));
+            _send(new Message.WatchClips(isWanted, WithEnds: isWanted));
     }
 
     private void ForgetClips()
@@ -198,7 +198,7 @@ public sealed partial class DeckControl
             return;
         _modifiers.Reset(); // Shift left on would make it another shortcut
         _send(new Message.PasteClip(clip.Id));
-        _typed.Paste(clip is { IsImage: false, IsWhole: true } ? clip.Start : null);
+        _typed.Paste(clip.IsImage ? null : clip.IsWhole ? clip.Start : clip.End, clip.IsWhole || clip.IsEndAll);
         SyncTyped(now);
         ToggleClips(); // as Win+V does, and there's the keyboard to go on with
     }

@@ -157,6 +157,9 @@ public sealed partial class MainViewModel
     public bool SideShowsKeyboard => Side.Shows(DeckGroup.Keyboard);
     public bool SideSplitKeyboard { get => Side.SplitKeyboard; set => Side = Side with { SplitKeyboard = value }; }
     public bool SideRadialKeyboard { get => Side.RadialKeyboard; set => Side = Side with { RadialKeyboard = value }; }
+    public bool SideShowsShortcuts => Side.Shows(DeckGroup.Shortcuts);
+    public IReadOnlyList<int> ShortcutLines { get; } = [1, 2, 3];
+    public int SideShortcutLines { get => (Side.ShortcutLines ?? (EditedSide == 1 ? 1 : 2)) - 1; set { if (value >= 0 && value != SideShortcutLines) Side = Side with { ShortcutLines = value + 1 }; } }
     /// <summary>Portrait is too narrow for it.</summary>
     public bool SideCanSplit => SideShowsKeyboard && EditedSide == 1;
     /// <summary>Only then is there a share to set.</summary>
@@ -167,6 +170,7 @@ public sealed partial class MainViewModel
         foreach (var name in new[]
         {
             nameof(LayoutNote), nameof(SideKeyboardShare), nameof(SideKeyboardText), nameof(SideNumberRow), nameof(SideShowTyped), nameof(SideShowsKeyboard), nameof(SideSplitKeyboard), nameof(SideRadialKeyboard), nameof(SideCanSplit), nameof(SideHasShare),
+            nameof(SideShowsShortcuts), nameof(SideShortcutLines),
         })
             OnPropertyChanged(name);
     }

@@ -33,6 +33,13 @@ public sealed partial class ClientSettings
         set => Layout = Layout with { Landscape = value };
     }
 
+    [JsonIgnore]
+    public IReadOnlyList<Shortcut> Shortcuts
+    {
+        get => Layout.Shortcuts ?? Shortcut.Usual;
+        set => Layout = Layout with { Shortcuts = value };
+    }
+
     public void UseProfile(int index) => Change(Profiles, index);
 
     /// <summary>The one this many on from that in use, going round at the ends.</summary>
@@ -101,6 +108,8 @@ public sealed partial class ClientSettings
             OnPropertyChanged(nameof(Portrait));
         if (layout.Landscape != Layout.Landscape)
             OnPropertyChanged(nameof(Landscape));
+        if (layout.Shortcuts != Layout.Shortcuts)
+            OnPropertyChanged(nameof(Shortcuts));
     }
 
     // ---- As it was before there were profiles: read once, then gone from the file ----

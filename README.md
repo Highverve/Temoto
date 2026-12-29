@@ -9,6 +9,9 @@ Use an Android phone as the keyboard and mouse of a Windows PC on the same Wi-Fi
 - The PC's open apps, to switch between them
 - A keyboard that splits in two for your thumbs in landscape, or goes round them in circles
 - The PC's clipboard history (Win+V), to paste from or copy to the phone
+- Your own shortcut buttons, for keys or saved texts, with an icon each
+- The PC's volume, and mute for its sound and microphone
+- A number pad
 - Drag them into the layout you like, in profiles to switch between, with separate ones for portrait and landscape
 - Themes, accent colors and animated backgrounds, light or dark
 - Encrypted, and only for phones you've paired by comparing a six-digit code
@@ -27,4 +30,4 @@ The [guide](docs/guide.md) covers every control, the projects and how it works.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The shortcuts' icons are Google's [Material Icons](https://github.com/google/material-design-icons), under the [Apache License 2.0](src/Temoto.Client/Assets/material-icons.LICENSE.txt).

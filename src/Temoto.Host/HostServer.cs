@@ -13,7 +13,7 @@ namespace Temoto.Host;
 /// Listens for phones. Every connection is TLS with a certificate on both sides; one from an unknown phone can
 /// do nothing but ask to pair, which takes a yes on the PC and on the phone.
 /// </summary>
-public sealed class HostServer(X509Certificate2 certificate, HostSettings settings, IInputInjector injector, string pcName, Func<IScreenView> openView, Func<IOpenApps> openApps, Func<IClipboardHistory> openClips) : IDisposable
+public sealed class HostServer(X509Certificate2 certificate, HostSettings settings, IInputInjector injector, string pcName, Func<IScreenView> openView, Func<IOpenApps> openApps, Func<IClipboardHistory> openClips, Func<ISound> openSound) : IDisposable
 {
     /// <summary>Asks the person at the PC about a phone (its name, the digits); cancelled if the phone leaves.</summary>
     public delegate Task<bool> PairingQuestion(string phoneName, string digits, CancellationToken cancel);
@@ -139,7 +139,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await Message.ReadAsync(tls, handshake.Token) is not Message.Hello hello)
                 return;
             var paired = settings.IsPaired(phone);
-            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, Viewing.Pointed, HasApps: true, HasClips: true), handshake.Token);
+            await SendAsync(tls, new Message.Welcome(Discovery.ProtocolVersion, paired, pcName, Viewing.Pointed, HasApps: true, HasClips: true, HasSound: true), handshake.Token);
             if (hello.Version != Discovery.ProtocolVersion)
                 return;
             if (paired || await PairAsync(tls, phone, hello.DeviceName))
@@ -190,7 +190,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (await confirm is not Message.PairConfirm)
                 return false;
             settings.Add(new PairedPhone(phone, name, DateTimeOffset.Now));
-            await SendAsync(tls, new Message.PairResult(true, Viewing.Pointed, HasApps: true, HasClips: true), cancel.Token);
+            await SendAsync(tls, new Message.PairResult(true, Viewing.Pointed, HasApps: true, HasClips: true, HasSound: true), cancel.Token);
             return true;
         }
         finally
@@ -221,8 +221,9 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
         var viewer = new Viewer(openView, () => settings.AllowView, WriteAsync);
         var apps = new AppsWatcher(openApps, () => settings.AllowApps, WriteAsync);
         var clips = new ClipsWatcher(openClips, () => settings.AllowClips, injector, WriteAsync);
+        var sound = new SoundWatcher(openSound, WriteAsync);
         // Off this thread, as none may hold up the input.
-        var showing = Task.WhenAll(viewer.RunAsync(stop.Token), Task.Run(() => apps.RunAsync(stop.Token)), Task.Run(() => clips.RunAsync(stop.Token)));
+        var showing = Task.WhenAll(viewer.RunAsync(stop.Token), Task.Run(() => apps.RunAsync(stop.Token)), Task.Run(() => clips.RunAsync(stop.Token)), Task.Run(() => sound.RunAsync(stop.Token)));
         _connected[id] = (phone, name, stop);
         ConnectedChanged?.Invoke();
         try
@@ -253,10 +254,13 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
                         apps.Show(show.Window);
                         break;
                     case Message.WatchClips watch:
-                        clips.Watch(watch.On);
+                        clips.Watch(watch);
                         break;
                     case Message.PasteClip or Message.ReadClip:
                         clips.Ask(message);
+                        break;
+                    case Message.WatchSound or Message.SetVolume or Message.SetMuted:
+                        sound.Take(message);
                         break;
                     default:
                         input.Apply(message);

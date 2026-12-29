@@ -16,9 +16,10 @@ internal sealed class TypedBar(TypedLine line)
     private const double FontSize = 19, SlideMs = 45, InMs = 280, OutMs = 240, ChipMs = 220, EdgeFade = 30, Margin = 10;
     private const long BlinkFrom = 500, BlinkHalf = 530, BlinkFade = 120, BlinkUntil = 20_000;
 
-    private sealed class Glyph(char character, double width, long at)
+    private sealed class Glyph(string shown, double width, long at)
     {
-        public readonly char Char = character;
+        /// <summary>One character, or an emoji, which is two: the second of them shows nothing.</summary>
+        public readonly string Shown = shown;
         public readonly double Width = width;
         public readonly long Born = at;
         public double At, Goal;
@@ -28,7 +29,7 @@ internal sealed class TypedBar(TypedLine line)
     }
 
     /// <summary>Stands for a selected word that wasn't typed here, so only the PC knows it.</summary>
-    private const char Unknown = '\uE000';
+    private const string Unknown = "\uE000";
     private const double UnknownWidth = 38;
     private static readonly Color Strike = Color.Parse("#E5534B");
 
@@ -38,7 +39,7 @@ internal sealed class TypedBar(TypedLine line)
     private double _struck;
 
     private readonly List<Glyph> _glyphs = [], _leaving = [];
-    private readonly Dictionary<(char, Color), FormattedText> _shapes = [];
+    private readonly Dictionary<(string, Color), FormattedText> _shapes = [];
     private long _editAt = -100_000, _chipAt = -100_000, _last;
     private string _chip = "";
     private bool _hasChip;
@@ -51,16 +52,16 @@ internal sealed class TypedBar(TypedLine line)
     /// <summary>Takes over what the line says now.</summary>
     public void Sync(long now)
     {
-        var text = new string(Unknown, line.Beyond) + line.Text;
+        string[] text = [.. Enumerable.Repeat(Unknown, line.Beyond), .. line.Text.Select((_, i) => Shown(line.Text, i))];
         var place = line.Beyond > 0 ? 0 : line.Caret - line.Selected;
         _marked = (place, line.Beyond + line.Caret);
         // Off the far end unseen; to the comparison below, everything after them would look new.
         _glyphs.RemoveRange(0, Math.Min(line.Dropped - _dropped, _glyphs.Count));
         _dropped = line.Dropped;
         int start = 0, end = 0;
-        while (start < Math.Min(text.Length, _glyphs.Count) && _glyphs[start].Char == text[start])
+        while (start < Math.Min(text.Length, _glyphs.Count) && _glyphs[start].Shown == text[start])
             start++;
-        while (end < Math.Min(text.Length, _glyphs.Count) - start && _glyphs[^(end + 1)].Char == text[^(end + 1)])
+        while (end < Math.Min(text.Length, _glyphs.Count) - start && _glyphs[^(end + 1)].Shown == text[^(end + 1)])
             end++;
 
         var gone = _glyphs.GetRange(start, _glyphs.Count - end - start);
@@ -72,7 +73,7 @@ internal sealed class TypedBar(TypedLine line)
         }
         _leaving.AddRange(gone);
         _glyphs.RemoveRange(start, gone.Count);
-        _glyphs.InsertRange(start, text[start..^end].Select(c => new Glyph(c, c == Unknown ? UnknownWidth : Shape(c, Colors.White).WidthIncludingTrailingWhitespace, now)));
+        _glyphs.InsertRange(start, text[start..^end].Select(c => new Glyph(c, c == Unknown ? UnknownWidth : c.Length == 0 ? 0 : Shape(c, Colors.White).WidthIncludingTrailingWhitespace, now)));
 
         var caret = _glyphs.Take(place).Sum(g => g.Width);
         var x = -caret;
@@ -148,7 +149,7 @@ internal sealed class TypedBar(TypedLine line)
     public void Draw(DrawingContext context, Rect r, Palette palette, long now)
     {
         using var clip = context.PushClip(r.Deflate(new Thickness(Margin, 0)));
-        var middleX = r.Center.X + DeckLayout.CaretOffset;
+        var middleX = r.Center.X;
         var left = middleX - r.X - Margin;
         var right = r.Right - Margin - middleX - DrawChip(context, r, palette, now);
         if (_glyphs.Count == 0 && _leaving.Count == 0)
@@ -192,16 +193,16 @@ internal sealed class TypedBar(TypedLine line)
         {
             var middle = glyph.At + glyph.Width / 2;
             alpha *= Math.Clamp((middle < 0 ? left + middle : right - middle) / EdgeFade, 0, 1);
-            if (alpha <= 0.02 || scale <= 0.02 || glyph.Char == ' ')
+            if (alpha <= 0.02 || scale <= 0.02 || glyph.Shown is " " or "")
                 return;
-            if (glyph.Char == Unknown)
+            if (glyph.Shown == Unknown)
             {
                 var size = new Size((glyph.Width - 8) * Math.Min(1, scale), 11 * Math.Min(1.1, scale));
                 context.DrawRectangle(new ImmutableSolidColorBrush(Faded(palette.Muted, 0.6 * alpha)), null, new Rect(middleX + middle - size.Width / 2, r.Center.Y + drop - size.Height / 2, size.Width, size.Height), 4, 4);
                 return;
             }
-            var isMark = glyph.Char is TypedLine.Enter or TypedLine.Tab;
-            var shape = Shape(glyph.Char, Faded(isMark ? palette.Accent : palette.Text, alpha));
+            var isMark = glyph.Shown[0] is TypedLine.Enter or TypedLine.Tab;
+            var shape = Shape(glyph.Shown, Faded(isMark ? palette.Accent : palette.Text, alpha));
             var center = new Point(middleX + middle, r.Center.Y + drop);
             var corner = new Point(-glyph.Width / 2, -shape.Height / 2);
             if (scale == 1 && turn == 0)
@@ -231,6 +232,10 @@ internal sealed class TypedBar(TypedLine line)
         return (box.Width + 4) * Math.Min(1, scale);
     }
 
+    private static string Shown(string text, int at) =>
+        at + 1 < text.Length && char.IsSurrogatePair(text[at], text[at + 1]) ? text.Substring(at, 2)
+        : at > 0 && char.IsSurrogatePair(text[at - 1], text[at]) ? "" : text[at].ToString();
+
     private double Blink(long now)
     {
         var since = now - _editAt;
@@ -248,13 +253,13 @@ internal sealed class TypedBar(TypedLine line)
     // In steps, so that shapes can be kept.
     private static Color Faded(Color color, double alpha) => new((byte)(color.A * Math.Round(Math.Clamp(alpha, 0, 1) * 16) / 16), color.R, color.G, color.B);
 
-    private FormattedText Shape(char character, Color color)
+    private FormattedText Shape(string character, Color color)
     {
         if (_shapes.TryGetValue((character, color), out var made))
             return made;
         if (_shapes.Count > 800)
             _shapes.Clear();
-        return _shapes[(character, color)] = Shape(character.ToString(), FontSize, color);
+        return _shapes[(character, color)] = Shape(character, FontSize, color);
     }
 
     private static FormattedText Shape(string text, double size, Color color) =>

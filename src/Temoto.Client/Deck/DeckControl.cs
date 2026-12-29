@@ -99,7 +99,7 @@ public sealed partial class DeckControl : Control
     private bool _isBlinkDue;
     private bool _isTicking;
     private long _tickedAt;
-    private (string Text, bool IsConnected, Viewing Viewing, bool HasApps, bool HasClips) _status = ("", false, Viewing.None, false, false);
+    private (string Text, bool IsConnected, Viewing Viewing, bool HasApps, bool HasClips, bool HasSound) _status = ("", false, Viewing.None, false, false, false);
 
     public DeckControl(ClientSettings settings, IPlatform platform, Action<Message> send, Palette palette)
     {
@@ -116,7 +116,7 @@ public sealed partial class DeckControl : Control
         _thumbAt = _shownAt = ZoomAt;
         settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(ClientSettings.Portrait) or nameof(ClientSettings.Landscape) or nameof(ClientSettings.ShowView))
+            if (e.PropertyName is nameof(ClientSettings.Portrait) or nameof(ClientSettings.Landscape) or nameof(ClientSettings.ShowView) or nameof(ClientSettings.Shortcuts))
                 Rearrange(animate: true);
             else if (e.PropertyName is nameof(ClientSettings.ViewZoom) or nameof(ClientSettings.SmoothView) or nameof(ClientSettings.ViewSmoothness))
             {
@@ -156,18 +156,20 @@ public sealed partial class DeckControl : Control
         Wake();
     }
 
-    public void SetStatus(string text, bool isConnected, Viewing viewing = Viewing.None, bool hasApps = false, bool hasClips = false)
+    public void SetStatus(string text, bool isConnected, Viewing viewing = Viewing.None, bool hasApps = false, bool hasClips = false, bool hasSound = false)
     {
         if (_status.IsConnected && !isConnected)
         {
             CancelTouches();
             ForgetApps();
             ForgetClips();
+            ForgetSound();
         }
-        _status = (text, isConnected, viewing, hasApps, hasClips);
+        _status = (text, isConnected, viewing, hasApps, hasClips, hasSound);
         Watch();
         WatchApps();
         WatchClips();
+        WatchSound();
         InvalidateVisual();
     }
 
@@ -221,6 +223,7 @@ public sealed partial class DeckControl : Control
         Watch();
         WatchApps();
         WatchClips();
+        WatchSound();
         Wake();
         InvalidateVisual();
     }
@@ -243,8 +246,9 @@ public sealed partial class DeckControl : Control
     private LayoutSide Side => IsPortrait ? _settings.Portrait : _settings.Landscape;
 
     private List<Placement> Layout(string? arrangement) => DeckLayout.Compute(Canvas, Turn.Insets(_platform.SafeInsets, _angle), new DeckOptions(
-        arrangement, Side.KeyboardShare / 100, KeyboardLayers.Rows(_layer, Side.NumberRow), Side.ShowTyped, _settings.ShowView, Side.Shows, IsEditing, IsSplit,
-        Side.RadialKeyboard ? KeyboardLayers.Radial(_layer, Side.NumberRow) : null, ShowsClips));
+        arrangement, Side.KeyboardShare / 100, KeyboardLayers.Rows(_layer, Side.NumberRow, IsSplit), Side.ShowTyped, _settings.ShowView, Side.Shows, IsEditing, IsSplit,
+        Side.RadialKeyboard ? KeyboardLayers.Radial(_layer == Layer.Numbers ? Layer.Symbols : _layer, Side.NumberRow) : null, ShowsClips, _layer == Layer.Numbers,
+        Side.ShortcutLines ?? (IsPortrait ? 2 : 1)));
 
     private bool IsSplit => Side.SplitKeyboard && !IsPortrait;
 
@@ -313,7 +317,7 @@ public sealed partial class DeckControl : Control
         var now = Now;
         var passed = Math.Clamp(now - _tickedAt, 0, 33);
         _tickedAt = now;
-        var isMoving = Move(now) | Press(now, passed) | MoveView(now, passed) | MoveSight(passed) | MoveSlide(now, passed) | MoveSwitcher(now, passed) | MoveEdit(passed) | MoveApps(passed) | MoveClips(now, passed);
+        var isMoving = Move(now) | Press(now, passed) | MoveView(now, passed) | MoveSight(passed) | MoveSlide(now, passed) | MoveSwitcher(now, passed) | MoveEdit(passed) | MoveApps(passed) | MoveClips(now, passed) | MoveSound(now, passed) | MoveShortcuts(passed);
         var wasScrolling = _bar.IsActive;
         _bar.Tick(now);
         _trackpad.Tick(now);
@@ -433,7 +437,7 @@ public sealed partial class DeckControl : Control
 
     private static bool Grows(Part part) => part is Part.Key or Part.LeftButton or Part.MiddleButton or Part.RightButton
         or Part.ClearButton or Part.SettingsButton or Part.SwapButton or Part.ViewButton or Part.ProfilesButton or Part.ClipsButton
-        or Part.RemoveButton or Part.AddButton or Part.DoneButton;
+        or Part.RemoveButton or Part.AddButton or Part.DoneButton or Part.MuteButton or Part.MicrophoneButton;
 
     /// <summary>By a tenth, or for anything big by a few DIP.</summary>
     private static double ScaleOf(Element e) => !Grows(e.Place.Part) ? 1
@@ -480,7 +484,7 @@ public sealed partial class DeckControl : Control
         }
         var touch = _touches[e.Pointer.Id] = new Touch(element, at, now);
         element.IsRising = true;
-        if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status or Part.ZoomBar or Part.Apps or Part.Clips) && _settings.Haptics)
+        if (element.Place.Part is not (Part.Pad or Part.ScrollBar or Part.Typed or Part.Status or Part.ZoomBar or Part.Apps or Part.Clips or Part.Shortcuts or Part.VolumeBar) && _settings.Haptics)
             _platform.Haptic();
         switch (element.Place.Part)
         {
@@ -503,6 +507,12 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Clips:
                 PressClips(touch, now);
+                break;
+            case Part.Shortcuts:
+                PressShortcuts(touch, now);
+                break;
+            case Part.VolumeBar:
+                PressVolume(touch);
                 break;
             case Part.ZoomBar:
                 PressZoom(touch);
@@ -541,6 +551,12 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Clips:
                 SlideClips(touch, now);
+                break;
+            case Part.Shortcuts:
+                SlideShortcuts(touch, now);
+                break;
+            case Part.VolumeBar:
+                SlideVolume(touch);
                 break;
             case Part.ProfilesButton:
                 SlideProfiles(touch, now);
@@ -628,6 +644,16 @@ public sealed partial class DeckControl : Control
             case Part.Clips:
                 ReleaseClips(touch, isMeant: true, isOver, now);
                 break;
+            case Part.Shortcuts:
+                ReleaseShortcuts(touch, isMeant: true, isOver, now);
+                break;
+            case Part.VolumeBar:
+                EndVolume(touch);
+                break;
+            case Part.MuteButton or Part.MicrophoneButton:
+                if (isOver)
+                    ToggleMute(touch.On.Place.Part == Part.MicrophoneButton);
+                break;
             case Part.ClipsButton:
                 if (isOver)
                     ToggleClips();
@@ -655,7 +681,7 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Typed:
                 if (isOver)
-                    MoveCaret(ToCanvas(e).X - touch.On.Place.Bounds.Center.X - DeckLayout.CaretOffset);
+                    MoveCaret(ToCanvas(e).X - touch.On.Place.Bounds.Center.X);
                 break;
             case Part.ClearButton:
                 if (isOver)
@@ -707,6 +733,12 @@ public sealed partial class DeckControl : Control
                 break;
             case Part.Clips:
                 ReleaseClips(touch, isMeant: false, isOver: false, Now);
+                break;
+            case Part.Shortcuts:
+                ReleaseShortcuts(touch, isMeant: false, isOver: false, Now);
+                break;
+            case Part.VolumeBar:
+                EndVolume(touch);
                 break;
             case Part.Pad:
                 _trackpad.Cancel();
@@ -782,6 +814,8 @@ public sealed partial class DeckControl : Control
             HoldApps(touch, now);
         if (!touch.IsDone && touch.On.Place.Part == Part.Clips)
             HoldClips(touch, now);
+        if (!touch.IsDone && touch.On.Place.Part == Part.Shortcuts)
+            HoldShortcuts(touch, now);
         if (!touch.IsDone && touch.On.Place.Part == Part.SwapButton)
             HoldSwap(touch, now);
         if (touch.IsDone || touch.Key is not { } key)
@@ -1081,11 +1115,24 @@ public sealed partial class DeckControl : Control
                 DrawClips(context, r, heat);
                 break;
             case Part.ClipsButton:
-                Fill(context, WithAlpha(_palette.SpecialKey, heat), r, 10);
+                // By the text bar it looks like the bin at its other end.
+                if (element.Place.Group is null)
+                    Fill(context, WithAlpha(_palette.SpecialKey, heat), r, 10);
+                else
+                    Fill(context, Palette.Mix(See(_palette.Pad, 0.5), _palette.SpecialKey, heat), r, 8);
                 DrawIcon(context, Icon.Clipboard, r.Center, 22 * swell, HasClipsOpen ? _palette.Accent : _palette.Muted);
                 break;
             case Part.Apps:
                 DrawApps(context, r, heat);
+                break;
+            case Part.Shortcuts:
+                DrawShortcuts(context, r, element);
+                break;
+            case Part.VolumeBar:
+                DrawVolume(context, r);
+                break;
+            case Part.MuteButton or Part.MicrophoneButton:
+                DrawMute(context, r, element.Place.Part == Part.MicrophoneButton, heat, swell);
                 break;
             case Part.RemoveButton:
                 DrawRemove(context, r, heat, swell);
@@ -1251,10 +1298,13 @@ public sealed partial class DeckControl : Control
 
     private void Fill(DrawingContext context, Color color, Rect r, double radius) => context.DrawRectangle(Brush(color), null, r, radius, radius);
 
-    private void DrawIcon(DrawingContext context, Icon icon, Point center, double size, Color color)
+    private void DrawIcon(DrawingContext context, Icon icon, Point center, double size, Color color) => DrawShape(context, Icons.Shape(icon), center, size, color);
+
+    /// <summary>Something on a 24 by 24 grid.</summary>
+    private static void DrawShape(DrawingContext context, Geometry shape, Point center, double size, Color color)
     {
         using (context.PushTransform(Matrix.CreateTranslation(-12, -12) * Matrix.CreateScale(size / 24, size / 24) * Matrix.CreateTranslation(center.X, center.Y)))
-            context.DrawGeometry(Brush(color), null, Icons.Shape(icon));
+            context.DrawGeometry(Brush(color), null, shape);
     }
 
     private void Write(DrawingContext context, string text, Point center, double size, Color color, double width)

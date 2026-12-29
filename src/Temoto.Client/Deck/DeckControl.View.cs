@@ -52,6 +52,7 @@ public sealed partial class DeckControl
             Watch();
             WatchApps();
             WatchClips();
+            WatchSound();
         }
     }
 

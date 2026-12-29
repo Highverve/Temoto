@@ -20,11 +20,14 @@ public sealed record LayoutSide
     /// <summary>The letters in two circles round each thumb, rather than in rows.</summary>
     public bool RadialKeyboard { get; init; }
 
+    /// <summary>How many rows the shortcuts are in, or columns if they're upright; null for the usual.</summary>
+    public int? ShortcutLines { get; init; }
+
     public bool Shows(DeckGroup group) => group switch
     {
         DeckGroup.KeyboardRight => Shows(DeckGroup.Keyboard),
         DeckGroup.Typed => ShowTyped && Shows(DeckGroup.Keyboard),
-        _ => !Names.Contains(group.ToString()) && (group != DeckGroup.Apps || Arrangement?.Contains(nameof(DeckGroup.Apps)) == true),
+        _ => !Names.Contains(group.ToString()) && (!Deck.Arrangement.IsLater(group) || Arrangement?.Contains(group.ToString()) == true),
     };
 
     public LayoutSide Showing(DeckGroup group, bool isShown)
@@ -47,4 +50,6 @@ public sealed record LayoutProfile(string Name)
 {
     public LayoutSide Portrait { get; init; } = new();
     public LayoutSide Landscape { get; init; } = new();
+    /// <summary>For both ways up; null until something's changed, for the usual ones.</summary>
+    public IReadOnlyList<Shortcut>? Shortcuts { get; init; }
 }

@@ -19,7 +19,7 @@ public sealed record ThemeOption(string Name, IBrush Background, IBrush Accent);
 /// <summary>An accent to pick; a null <paramref name="Value"/> is the theme's own.</summary>
 public sealed record AccentOption(string? Value, IBrush Brush, string Label);
 
-public enum SettingsPage { Home, Pc, Look, Profiles, Layout, Keyboard, Mouse, About }
+public enum SettingsPage { Home, Pc, Look, Profiles, Layout, Shortcuts, Keyboard, Mouse, About, Shortcut, ShortcutIcon }
 
 /// <summary>A page's row on the settings' first page.</summary>
 public sealed record PageRow(SettingsPage Page, string Title, string Detail, Geometry Icon);
@@ -50,6 +50,7 @@ public sealed partial class MainViewModel : ObservableObject
         };
         RefreshPcs();
         InitializeProfiles();
+        InitializeShortcuts();
         if (settings.KnownPcs.Count == 0)
             ShowSettings(atPc: true);
     }
@@ -59,13 +60,14 @@ public sealed partial class MainViewModel : ObservableObject
 
     public IReadOnlyList<PageRow> Pages { get; } =
     [
-        new(SettingsPage.Pc, "PC", "Connect, pair or forget", Icons.Shape(Icon.Computer)),
-        new(SettingsPage.Look, "Look", "Light or dark, theme, accent and background", Icons.Shape(Icon.Palette)),
-        new(SettingsPage.Profiles, "Profiles", "Layouts to switch between", Icons.Shape(Icon.Profiles)),
-        new(SettingsPage.Layout, "Layout", "What's in it, sizes and orientation", Icons.Shape(Icon.Layout)),
-        new(SettingsPage.Keyboard, "Keyboard", "Letters, vibration and Backspace", Icons.Shape(Icon.Keyboard)),
-        new(SettingsPage.Mouse, "Mouse", "Speed, scrolling and tapping", Icons.Shape(Icon.Mouse)),
-        new(SettingsPage.About, "About", "Version and what went wrong", Icons.Shape(Icon.Info)),
+        new(SettingsPage.Pc, "PC", "Connect, pair or forget", Deck.Icons.Shape(Icon.Computer)),
+        new(SettingsPage.Look, "Look", "Light or dark, theme, accent and background", Deck.Icons.Shape(Icon.Palette)),
+        new(SettingsPage.Profiles, "Profiles", "Layouts to switch between", Deck.Icons.Shape(Icon.Profiles)),
+        new(SettingsPage.Layout, "Layout", "What's in it, sizes and orientation", Deck.Icons.Shape(Icon.Layout)),
+        new(SettingsPage.Shortcuts, "Shortcuts", "Buttons for keys to press or text to type", Deck.Icons.Shape(Icon.Bolt)),
+        new(SettingsPage.Keyboard, "Keyboard", "Letters, vibration and Backspace", Deck.Icons.Shape(Icon.Keyboard)),
+        new(SettingsPage.Mouse, "Mouse", "Speed, scrolling and tapping", Deck.Icons.Shape(Icon.Mouse)),
+        new(SettingsPage.About, "About", "Version and what went wrong", Deck.Icons.Shape(Icon.Info)),
     ];
 
     public IReadOnlyList<OrientationMode> Orientations { get; } = Enum.GetValues<OrientationMode>();
@@ -106,7 +108,7 @@ public sealed partial class MainViewModel : ObservableObject
     public partial SettingsPage Page { get; set; }
 
     public bool IsHome => Page == SettingsPage.Home;
-    public string PageTitle => _entry is { } entry ? entry.Title : Pages.FirstOrDefault(p => p.Page == Page)?.Title ?? "Settings";
+    public string PageTitle => _entry is { } entry ? entry.Title : Page == SettingsPage.Shortcut ? ShortcutName : Page == SettingsPage.ShortcutIcon ? "Choose an icon" : Pages.FirstOrDefault(p => p.Page == Page)?.Title ?? "Settings";
     public string Version { get; } = $"Temoto {typeof(MainViewModel).Assembly.GetName().Version?.ToString(3)}";
 
     /// <summary>The last crash, or null.</summary>
@@ -126,7 +128,7 @@ public sealed partial class MainViewModel : ObservableObject
         IsSettingsOpen = true;
     }
 
-    /// <summary>To the settings' first page, and from there out of them.</summary>
+    /// <summary>To the page this one was opened from, and from the first one out of the settings.</summary>
     [RelayCommand]
     public void GoBack()
     {
@@ -135,7 +137,7 @@ public sealed partial class MainViewModel : ObservableObject
         else if (IsHome)
             CloseSettings();
         else
-            Page = SettingsPage.Home;
+            Page = Page switch { SettingsPage.ShortcutIcon => SettingsPage.Shortcut, SettingsPage.Shortcut => SettingsPage.Shortcuts, _ => SettingsPage.Home };
     }
 
     [RelayCommand]
@@ -145,6 +147,8 @@ public sealed partial class MainViewModel : ObservableObject
     {
         Ask(null);
         Open(null);
+        IsDeletingShortcut = false;
+        RefreshShortcuts();
         if (value == SettingsPage.Layout)
             EditedSide = IsLandscape ? 1 : 0;
         if (value != SettingsPage.About)

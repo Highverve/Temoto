@@ -22,9 +22,11 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly HostSettings _settings;
     private readonly HostServer _server;
 
-    public MainViewModel(HostSettings settings, HostServer server, string? problem)
+    private readonly string _logPath;
+
+    public MainViewModel(HostSettings settings, HostServer server, string logPath, string? problem)
     {
-        (_settings, _server, Problem) = (settings, server, problem);
+        (_settings, _server, _logPath, Problem) = (settings, server, logPath, problem);
         settings.Changed += () => Dispatcher.UIThread.Post(Refresh);
         server.ConnectedChanged += () => Dispatcher.UIThread.Post(Refresh);
         Refresh();
@@ -98,6 +100,19 @@ public sealed partial class MainViewModel : ObservableObject
     {
         _settings.Remove(phone.Fingerprint);
         _server.Disconnect(phone.Fingerprint);
+    }
+
+    [RelayCommand]
+    private void OpenLog()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(_logPath) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception)
+        {
+            // Gone, or nothing opens it.
+        }
     }
 
     [RelayCommand]

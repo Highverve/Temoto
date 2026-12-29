@@ -26,6 +26,8 @@
 
 Windows doesn't let the phone control windows running as administrator unless Temoto runs as administrator too, and never UAC prompts or the lock screen.
 
+**If the phone can't reach an idle PC,** the PC's Wi-Fi adapter may be dozing. Temoto pings the router every five seconds to keep it up, which doesn't keep the PC or its screen on. "Open connection log" in the PC app shows when phones searched, connected and left, when the screensaver came on, and when the network stopped. It has the phones' names and local addresses, stays on the PC, and never holds what was typed.
+
 ## Projects
 
 | Project | What it is |

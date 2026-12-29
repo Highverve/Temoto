@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -23,6 +24,9 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
     /// <summary>Phones ping every two seconds; one silent this long is gone.</summary>
     private static readonly TimeSpan SilenceTimeout = TimeSpan.FromSeconds(6);
     private const int MaxConnections = 16;
+    private static readonly TimeSpan TellSearchEvery = TimeSpan.FromMinutes(1);
+    private const int MostSearchers = 64;
+    private static readonly TimeSpan StuckAfter = TimeSpan.FromSeconds(5);
     /// <summary>The most of the screen a phone can ask for, each way.</summary>
     private const int LargestView = 4096;
 
@@ -35,6 +39,9 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
     private int _connections;
 
     public PairingQuestion? AskToPair { get; set; }
+
+    /// <summary>Takes notes on phones that search, connect and leave; called from any thread.</summary>
+    public Action<string>? Log { get; init; }
 
     /// <summary>Raised from any thread when a phone connects or leaves.</summary>
     public event Action? ConnectedChanged;
@@ -72,13 +79,23 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
     private async Task AnswerFindersAsync(UdpClient finder)
     {
         var answer = Discovery.Answer(Port, _fingerprint, pcName);
+        Dictionary<IPAddress, long> told = []; // a phone that can't connect searches again and again
         while (!_stop.IsCancellationRequested)
         {
             try
             {
                 var asked = await finder.ReceiveAsync(_stop.Token);
-                if (asked.Buffer.AsSpan().SequenceEqual(Discovery.Question))
-                    await finder.SendAsync(answer, asked.RemoteEndPoint, _stop.Token);
+                if (!asked.Buffer.AsSpan().SequenceEqual(Discovery.Question))
+                    continue;
+                var from = asked.RemoteEndPoint.Address;
+                if (!told.TryGetValue(from, out var last) || Stopwatch.GetElapsedTime(last) > TellSearchEvery)
+                {
+                    if (told.Count >= MostSearchers)
+                        told.Clear();
+                    told[from] = Stopwatch.GetTimestamp();
+                    Log?.Invoke($"{from} searched for PCs");
+                }
+                await finder.SendAsync(answer, asked.RemoteEndPoint, _stop.Token);
             }
             catch (SocketException)
             {
@@ -102,6 +119,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
                 {
                     Interlocked.Decrement(ref _connections);
                     client.Dispose();
+                    Log?.Invoke($"Turned a connection away: there are {MaxConnections} already");
                     continue;
                 }
                 _ = Task.Run(() => ServeAsync(client));
@@ -119,9 +137,12 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
 
     private async Task ServeAsync(TcpClient client)
     {
+        EndPoint? from = null;
+        var isControlling = false; // which tells of its own end
         try
         {
             using var _ = client;
+            from = client.Client.RemoteEndPoint;
             client.NoDelay = true;
             await using var tls = new SslStream(client.GetStream());
             using var handshake = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
@@ -143,11 +164,17 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
             if (hello.Version != Discovery.ProtocolVersion)
                 return;
             if (paired || await PairAsync(tls, phone, hello.DeviceName))
+            {
+                isControlling = true;
+                Log?.Invoke($"{hello.DeviceName} connected from {from}");
                 await ControlAsync(tls, phone, hello.DeviceName);
+            }
         }
         catch (Exception e) when (e is IOException or AuthenticationException or OperationCanceledException or SocketException or ObjectDisposedException)
         {
             // The phone left, or was never one of ours.
+            if (!isControlling && !_stop.IsCancellationRequested)
+                Log?.Invoke($"A connection from {from} didn't get through: {(e is OperationCanceledException ? "it took too long" : e.Message)}");
         }
         finally
         {
@@ -226,6 +253,7 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
         var showing = Task.WhenAll(viewer.RunAsync(stop.Token), Task.Run(() => apps.RunAsync(stop.Token)), Task.Run(() => clips.RunAsync(stop.Token)), Task.Run(() => sound.RunAsync(stop.Token)));
         _connected[id] = (phone, name, stop);
         ConnectedChanged?.Invoke();
+        var ending = "hung up";
         try
         {
             // Unpaired between the check and here: the disconnect would have missed it.
@@ -267,13 +295,25 @@ public sealed class HostServer(X509Certificate2 certificate, HostSettings settin
                         break;
                 }
             }
+            ending = "was removed";
+        }
+        catch (Exception e)
+        {
+            ending = e is not OperationCanceledException ? $"was cut off: {e.Message}"
+                : _stop.IsCancellationRequested ? "was let go, as Temoto closed"
+                : stop.IsCancellationRequested ? "was removed"
+                : $"went silent for {SilenceTimeout.TotalSeconds:0} s";
+            throw;
         }
         finally
         {
+            Log?.Invoke($"{name} {ending}");
             input.ReleaseAll();
             _connected.TryRemove(id, out _);
             ConnectedChanged?.Invoke();
             await stop.CancelAsync();
+            if (await Task.WhenAny(showing, Task.Delay(StuckAfter)) != showing)
+                Log?.Invoke($"Something Windows was asked for {name} is stuck");
             await showing.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // they end with the connection, one way or the other
         }
     }

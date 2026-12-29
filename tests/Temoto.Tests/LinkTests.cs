@@ -16,12 +16,13 @@ public sealed class LinkTests : IDisposable
     private readonly HostServer _server;
     private readonly ClientSettings _settings = new();
     private readonly PcLink _link;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _log = new();
     private string? _pcDigits;
 
     public LinkTests()
     {
         _hostSettings = new HostSettings(_folder.Path);
-        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips(), () => new FakeSound());
+        _server = new HostServer(Identity.Load(Identity.CreatePfx("pc")), _hostSettings, _injector, "TEST-PC", () => new FakeScreen(), () => new FakeApps(), () => new FakeClips(), () => new FakeSound()) { Log = _log.Enqueue };
         _server.Start(0, null);
         _link = new PcLink(Identity.Load(Identity.CreatePfx("phone")), _settings, "Phone", action => { lock (this) action(); });
     }
@@ -55,6 +56,19 @@ public sealed class LinkTests : IDisposable
         Assert.Equal(_pcDigits, _link.Status.Digits);
         _link.ConfirmCode();
         await UntilState(LinkState.Connected);
+    }
+
+    [Fact]
+    public async Task Notes_who_connects_and_how_it_ends()
+    {
+        await PairAsync();
+        await Until(() => _log.Any(l => l.StartsWith("Phone connected from 127.0.0.1")), "the note of the phone");
+        _server.Disconnect(_hostSettings.Phones[0].Fingerprint);
+        await Until(() => _log.Contains("Phone was removed"), "the note of the end");
+        _link.Pause();
+        using (var stranger = new TcpClient("127.0.0.1", _server.Port))
+            stranger.GetStream().Write("not TLS at all, not TLS at all"u8);
+        await Until(() => _log.Any(l => l.StartsWith("A connection from 127.0.0.1") && l.Contains("didn't get through")), "the note of the stranger");
     }
 
     [Fact]

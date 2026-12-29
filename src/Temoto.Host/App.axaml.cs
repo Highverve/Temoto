@@ -21,7 +21,9 @@ public sealed class App : Application
         {
             var settings = new HostSettings(Program.DataFolder);
             var certificate = Identity.LoadOrCreate(Path.Combine(Program.DataFolder, "identity.pfx"), "Temoto PC");
-            _server = new HostServer(certificate, settings, new WindowsInput(), Dns.GetHostName(), () => new ScreenView(), () => new OpenApps(), () => new ClipboardHistory(), () => new Sound()) { AskToPair = AskAsync };
+            var log = new HostLog(Program.DataFolder);
+            log.Write($"Temoto {typeof(App).Assembly.GetName().Version?.ToString(3)} started");
+            _server = new HostServer(certificate, settings, new WindowsInput(), Dns.GetHostName(), () => new ScreenView(), () => new OpenApps(), () => new ClipboardHistory(), () => new Sound()) { AskToPair = AskAsync, Log = log.Write };
             string? problem = null;
             try
             {
@@ -30,12 +32,20 @@ public sealed class App : Application
             catch (SocketException)
             {
                 problem = $"Port {Discovery.TcpPort} or {Discovery.UdpPort} is in use by another program, so phones can't connect.";
+                log.Write(problem);
             }
-            _window = new MainWindow { DataContext = new MainViewModel(settings, _server, problem) };
+            _window = new MainWindow { DataContext = new MainViewModel(settings, _server, log.Path, problem) };
             if (!Program.StartHidden)
                 _window.Show();
             Program.ShowRequested += () => Dispatcher.UIThread.Post(Open);
-            desktop.Exit += (_, _) => _server.Dispose();
+            var stop = new CancellationTokenSource();
+            _ = Task.Run(() => new NetworkKeeper(log.Write).RunAsync(stop.Token));
+            desktop.Exit += (_, _) =>
+            {
+                stop.Cancel();
+                _server.Dispose();
+                log.Write("Temoto closed");
+            };
         }
         base.OnFrameworkInitializationCompleted();
     }

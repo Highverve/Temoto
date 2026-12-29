@@ -44,6 +44,11 @@
         <TextBlock Opacity="0.7" TextWrapping="Wrap" Text="Windows ignores the phone in windows that run as administrator, unless Temoto does too." />
         <Button Content="Restart as administrator" Command="{Binding RestartAsAdministratorCommand}" />
       </StackPanel>
+
+      <StackPanel Spacing="8">
+        <TextBlock Opacity="0.7" TextWrapping="Wrap" Text="If a phone can't reach this PC, the connection log may tell why." />
+        <Button Content="Open connection log" Command="{Binding OpenLogCommand}" />
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </Window>
